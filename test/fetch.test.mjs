@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { readTarget, rewriteBodyModel, rewriteGeminiPath } from "../src/fetch.mjs";
+import { makeFetch, readTarget, rewriteBodyModel, rewriteGeminiPath } from "../src/fetch.mjs";
 import { wireId } from "../src/protocols.mjs";
 
 test("readTarget reads the body's encoded model", () => {
@@ -81,12 +81,13 @@ test("a base with a path prefix is respected", () => {
   assert.equal(ownURL("https://proxy.example.com/newapi/v1/messages", md).sameSite, true);
 });
 
-test("one key per group: a refused one is not tried, a working one is", async () => {
-  const { keysToTry } = await import("../src/state.mjs");
-  // 每组只有一个 key，已标记为拒绝时返回 503，不再发送推理请求。
-  assert.deepEqual(keysToTry({ vip: { key: "sk-a", problem: "refused" } }, "vip"), []);
-  assert.deepEqual(keysToTry({ vip: { key: "sk-a" } }, "vip"), ["sk-a"]);
-  assert.deepEqual(keysToTry({ vip: { key: "sk-a", problem: "gone" } }, "vip"), []);
-  assert.deepEqual(keysToTry({ vip: { tried: true } }, "vip"), []);
-  assert.deepEqual(keysToTry({}, "vip"), []);
+test("已拒绝、已移除或没有 key 的分组不发送推理请求", async () => {
+  for (const entry of [{ key: "sk-a", problem: "refused" }, { key: "sk-a", problem: "gone" }, { tried: true }, {}]) {
+    let calls = 0;
+    const fetch = makeFetch(async () => ({ metadata: { baseURL: "https://example.com", groups: { vip: entry } } }), {
+      fetchImpl: async () => { calls++; return new Response("ok"); },
+    });
+    assert.equal((await fetch("https://example.com/v1/chat/completions", { body: JSON.stringify({ model: wireId("vip", "gpt-4o") }) })).status, 503);
+    assert.equal(calls, 0);
+  }
 });

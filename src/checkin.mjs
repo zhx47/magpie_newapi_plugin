@@ -1,9 +1,10 @@
 // 每日签到及结果转换。Cloudflare 拦截可持久保存，Turnstile 要求每次重新检查。
 // Magpie 控制是否调用签到钩子；runanytime 使用单独的 PoW 提交流程。
 
-import { ChallengeError, getCheckinStatus, getPowChallenge, postCheckin, challengeKind } from "./api.mjs";
+import { ChallengeError, challengeKind } from "./api/transport.mjs";
+import { getCheckinStatus, getPowChallenge, postCheckin } from "./api/checkin.mjs";
 import { PowError, isRunAnyTimeSite, solveChallenge } from "./runanytime.mjs";
-import { formatQuota, quotaAsNumber, quotaInfo } from "./util.mjs";
+import { accountQuota, formatQuota, quotaAsNumber } from "./quota.mjs";
 import { t } from "./i18n.mjs";
 
 /** 质询类型对应的提示文案，均返回 captcha 结果。 */
@@ -44,18 +45,6 @@ function partsOf(md) {
   };
 }
 
-/** 读取账号保存的额度显示设置，用于换算签到奖励。 */
-function infoOf(md) {
-  return quotaInfo({
-    quota_per_unit: md.status?.quotaPerUnit,
-    display_in_currency: md.status?.currency,
-    quota_display_type: md.status?.quotaDisplayType,
-    custom_currency_symbol: md.status?.currencySymbol,
-    custom_currency_exchange_rate: md.status?.currencyRate,
-    usd_exchange_rate: md.status?.usdExchangeRate,
-  });
-}
-
 /** 获取并求解 PoW，返回 { challengeId, nonce }；无有效题目时返回 null。 */
 async function powFor(base, token, userId, opts) {
   const challenge = await getPowChallenge(base, token, userId, opts);
@@ -68,28 +57,12 @@ function powRefused(result) {
   return !result.success && /pow/i.test(String(result.message ?? ""));
 }
 
-/** 读取签到状态，不提交签到。 */
-export async function checkinState(md, opts = {}) {
-  const { base, token, userId } = partsOf(md);
-  return withTransportRetry(() => getCheckinStatus(base, token, userId, opts));
-}
-
-/** 连接失败（status 0）时重试一次，收到业务响应后不在这里重试。 */
-async function withTransportRetry(fn) {
-  try {
-    return await fn();
-  } catch (e) {
-    if (e?.status !== 0 || e.code === "cancelled") throw e;
-    return fn();
-  }
-}
-
 /** 提交签到并返回 Magpie 结果；Cloudflare 拦截额外返回 blocked: cf。 */
 export async function pressCheckin(md, opts = {}) {
   const { base, token, userId } = partsOf(md);
   if (!base || !token) return { outcome: "failed", message: t("not signed in") };
 
-  const info = infoOf(md);
+  const info = accountQuota(md.status);
 
   // runanytime 的状态接口需要 Turnstile，但访问令牌可提交 PoW 签到，因此跳过状态读取。
   if (isRunAnyTimeSite(base, opts?.specialHosts)) {
@@ -98,7 +71,7 @@ export async function pressCheckin(md, opts = {}) {
 
   let state;
   try {
-    state = await checkinState(md, opts);
+    state = await getCheckinStatus(base, token, userId, opts);
   } catch (e) {
     if (e instanceof ChallengeError) {
       return challengeResult(e.code);
@@ -131,7 +104,7 @@ export async function pressCheckin(md, opts = {}) {
 
   let result;
   try {
-    result = await withTransportRetry(() => postCheckin(base, token, userId, opts));
+    result = await postCheckin(base, token, userId, opts);
   } catch (e) {
     if (e instanceof ChallengeError) return challengeResult(e.code);
     const kind = challengeKind(e);
@@ -148,11 +121,11 @@ export async function pressCheckin(md, opts = {}) {
 async function pressRunAnyTime(base, token, userId, info, opts) {
   try {
     const pow = await powFor(base, token, userId, opts);
-    let result = await withTransportRetry(() => postCheckin(base, token, userId, { ...opts, ...(pow ? { pow } : {}) }));
+    let result = await postCheckin(base, token, userId, { ...opts, ...(pow ? { pow } : {}) });
     if (pow && powRefused(result)) {
       const again = await powFor(base, token, userId, opts);
       if (again) {
-        result = await withTransportRetry(() => postCheckin(base, token, userId, { ...opts, pow: again }));
+        result = await postCheckin(base, token, userId, { ...opts, pow: again });
       }
     }
     return answerOf(result, info);

@@ -1,20 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  cleanLabel,
-  formatQuota,
-  hashKey,
-  hostOf,
-  isMaskedKey,
-  joinURL,
-  maskSecret,
-  normalizeBase,
-  quotaAsNumber,
-  quotaInfo,
-  scrubSecrets,
-  sortGroups,
-} from "../src/util.mjs";
+import { cleanLabel, hashKey, hostOf, isMaskedKey, joinURL, maskSecret, normalizeBase, scrubSecrets, sortGroups } from "../src/util.mjs";
+import { formatQuota, quotaAsNumber, quotaInfo } from "../src/quota.mjs";
 
 test("normalizeBase strips API roots and trailing slashes", () => {
   assert.equal(normalizeBase("https://example.com/"), "https://example.com");
@@ -89,7 +77,7 @@ test("quotaInfo defaults to 500000 and dollars", () => {
   assert.equal(info.symbol, "$");
 });
 
-test("hashKey is stable and short", () => {
+test("hashKey is stable and does not retain the input", () => {
   assert.equal(hashKey("sk-a"), hashKey("sk-a"));
   assert.notEqual(hashKey("sk-a"), hashKey("sk-b"));
 });

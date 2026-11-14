@@ -1,9 +1,8 @@
 // 将 Magpie 已转换协议的请求转发到当前账号的站点。
 // 解码分组和模型，恢复上游模型名，并使用分组 key 设置协议所需的认证头。
 
-import { ChallengeError, isAuthError } from "./api.mjs";
 import { authStyleOf, geminiModelSegment, parseWireId } from "./protocols.mjs";
-import { groupsOf, keysToTry } from "./state.mjs";
+import { groupsOf } from "./state.mjs";
 import { USER_AGENT } from "./util.mjs";
 import { errorText, t } from "./i18n.mjs";
 
@@ -110,64 +109,40 @@ export function makeFetch(getAuth, { fetchImpl = globalThis.fetch } = {}) {
     const group = !named || groups[named]?.key ? named || fallbackGroup : known ? named : fallbackGroup;
     const model = target?.model ?? "";
 
-    const keys = keysToTry(groups, group);
-    if (!keys.length) {
+    const key = groups[group]?.problem ? "" : groups[group]?.key;
+    if (!key) {
       return jsonError(503, t("New API: no usable key for group \"{group}\". Sign in again to add or replace it.", { group }));
     }
 
     const style = authStyleOf(ownPath);
-    let lastResponse = null;
-    let lastError = null;
+    const headers = new Headers(init.headers ?? {});
+    // 清除宿主设置的凭据及与请求体相关的长度、编码头，随后使用分组 key。
+    headers.delete("authorization");
+    headers.delete("x-api-key");
+    headers.delete("x-goog-api-key");
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    // 管理请求和推理请求使用一致的 User-Agent。
+    headers.set("user-agent", USER_AGENT);
+    if (md.userId) headers.set("New-Api-User", String(md.userId));
+    if (style === "anthropic") headers.set("x-api-key", key);
+    else if (style === "gemini") headers.set("x-goog-api-key", key);
+    else headers.set("authorization", `Bearer ${key}`);
 
-    for (const key of keys) {
-      const headers = new Headers(init.headers ?? {});
-      // 清除宿主设置的凭据及与请求体相关的长度、编码头，随后使用分组 key。
-      headers.delete("authorization");
-      headers.delete("x-api-key");
-      headers.delete("x-goog-api-key");
-      headers.delete("content-length");
-      headers.delete("content-encoding");
-      // 管理请求和推理请求使用一致的 User-Agent。
-      headers.set("user-agent", USER_AGENT);
-      if (md.userId) headers.set("New-Api-User", String(md.userId));
-      if (style === "anthropic") headers.set("x-api-key", key);
-      else if (style === "gemini") headers.set("x-goog-api-key", key);
-      else headers.set("authorization", `Bearer ${key}`);
-
-      let nextHref = own.href;
-      let nextBody = init.body;
-      if (target) {
-        if (style === "gemini") nextHref = rewriteGeminiPath(own.href, model);
-        else if (typeof bodyText === "string" && bodyText) nextBody = rewriteBodyModel(bodyText, model);
-      }
-
-      let res;
-      try {
-        res = await fetchImpl(nextHref, { ...init, headers, body: nextBody });
-      } catch (e) {
-        lastError = e;
-        continue;
-      }
-
-      if (res.status === 401 || res.status === 403) {
-        // 分组 key 被拒时保留账号登录状态，交由 Magpie 处理后续路由。
-        lastResponse = await keepBody(res);
-        continue;
-      }
-      if (res.status === 429) {
-        lastResponse = await keepBody(res);
-        continue;
-      }
-      return res;
+    let nextHref = own.href;
+    let nextBody = init.body;
+    if (target) {
+      if (style === "gemini") nextHref = rewriteGeminiPath(own.href, model);
+      else if (typeof bodyText === "string" && bodyText) nextBody = rewriteBodyModel(bodyText, model);
     }
 
-    if (lastResponse) {
-      if (lastResponse.status === 401 || lastResponse.status === 403) return kept(lastResponse);
-      return lastResponse;
+    try {
+      const response = await fetchImpl(nextHref, { ...init, headers, body: nextBody });
+      // 一个分组只持有一个 key。认证拒绝直接交给宿主，不在这里循环尝试。
+      return response.status === 401 || response.status === 403 ? kept(response) : response;
+    } catch (error) {
+      return jsonError(502, t("New API: could not reach the site ({why})", { why: errorText(error) }));
     }
-    return jsonError(502, lastError
-      ? t("New API: could not reach the site ({why})", { why: errorText(lastError) })
-      : t("New API: the request failed"));
   };
 }
 
@@ -178,16 +153,6 @@ export function defaultGroup(md, groups = groupsOf(md)) {
   if (wanted && names.includes(wanted)) return wanted;
   if (names.includes("default")) return "default";
   return names[0] ?? wanted ?? "default";
-}
-
-async function keepBody(res) {
-  try {
-    const copy = res.clone();
-    await copy.arrayBuffer();
-  } catch {
-    // 响应无法克隆或读取时仍返回原响应。
-  }
-  return res;
 }
 
 /** 推理 key 认证失败时，通知 Magpie 保留账号的管理登录状态。 */
@@ -204,5 +169,3 @@ function jsonError(status, message) {
     headers: { "content-type": "application/json", "x-magpie-sign-in": "kept" },
   });
 }
-
-export { ChallengeError, isAuthError };

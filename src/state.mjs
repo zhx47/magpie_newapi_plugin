@@ -5,98 +5,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { hashKey, isMaskedKey, normalizeApiKey, normalizeBase, sortGroups } from "./util.mjs";
-
-const TTL_MS = 60_000;
-const MAX_ENTRIES = 64;
-
-/** 有容量上限的 TTL 缓存，按最近使用顺序淘汰条目。 */
-export class TtlCache {
-  constructor(ttl = TTL_MS) {
-    this.ttl = ttl;
-    this.map = new Map();
-  }
-
-  get(key) {
-    const hit = this.map.get(key);
-    if (!hit) return undefined;
-    if (hit.expires < Date.now()) {
-      this.map.delete(key);
-      return undefined;
-    }
-    // 重新插入以更新最近使用顺序。
-    this.map.delete(key);
-    this.map.set(key, hit);
-    return hit.value;
-  }
-
-  set(key, value, ttl = this.ttl) {
-    this.map.delete(key);
-    this.map.set(key, { value, expires: Date.now() + ttl });
-    while (this.map.size > MAX_ENTRIES) {
-      const oldest = this.map.keys().next().value;
-      this.map.delete(oldest);
-    }
-    return value;
-  }
-
-  delete(key) {
-    this.map.delete(key);
-  }
-
-  clear() {
-    this.map.clear();
-  }
-
-  /** 命中则返回，否则查询后缓存。失败、null、空数组和空字符串不缓存。 */
-  async getOr(key, ttl, make) {
-    const hit = this.get(key);
-    if (hit !== undefined) return hit;
-    const value = await make();
-    if (isEmptyAnswer(value)) return value;
-    return this.set(key, value, ttl);
-  }
-}
-
-function isEmptyAnswer(value) {
-  if (value === null || value === undefined) return true;
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "string") return value === "";
-  return false;
-}
-
-/** 各类请求的内存缓存，凭据通过哈希参与分区。 */
-export const caches = {
-  status: new TtlCache(10 * 60_000),
-  // 缓存 key 校验结果，减少登录、同步和模型读取之间的重复请求。
-  keyCheck: new TtlCache(5 * 60_000),
-  pricing: new TtlCache(TTL_MS),
-  modelList: new TtlCache(TTL_MS),
-  userModels: new TtlCache(TTL_MS),
-  usage: new TtlCache(30_000),
-};
-
-/** 按站点和调用方提供的分区字段生成缓存键。 */
-export function cacheKey(base, ...parts) {
-  return [base, ...parts.map((p) => (typeof p === "string" && p.length > 24 ? hashKey(p) : String(p ?? "")))].join("|");
-}
+import { isMaskedKey, normalizeApiKey, normalizeBase, sortGroups } from "./util.mjs";
 
 // 分组 key 与账号视图
-
-/**
- * 返回分组当前可用于推理的 key 列表。
- * 每组最多一个 key，存在问题标记时返回空列表。
- */
-export function keysToTry(groups, group) {
-  const entry = groupsOf({ groups })[group];
-  if (!entry?.key || entry.problem) return [];
-  return [entry.key];
-}
-
-/** 某分组持有的 key，诊断用。 */
-export function nextKey(groups, group) {
-  return groupsOf({ groups })[group]?.key ?? "";
-}
 
 /** 归一化分组字段，过滤掩码 key 和无效属性。 */
 export function groupsOf(md) {
@@ -115,17 +26,6 @@ export function groupsOf(md) {
     out[group] = entry;
   }
   return out;
-}
-
-/** 某分组的 key，没有就返回空串。 */
-export function keyOf(md, group) {
-  return groupsOf(md)[group]?.key ?? "";
-}
-
-/** 判断分组是否有无问题标记的 key。 */
-export function usable(md, group) {
-  const g = groupsOf(md)[group];
-  return !!g?.key && !g.problem;
 }
 
 /** 按稳定顺序返回没有 key 且尚未尝试创建的分组。 */

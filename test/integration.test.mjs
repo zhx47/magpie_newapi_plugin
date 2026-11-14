@@ -8,11 +8,12 @@ import { buildModels, discover } from "../src/models.mjs";
 import { makeFetch } from "../src/fetch.mjs";
 import { buildUsage } from "../src/usage.mjs";
 import { pressCheckin } from "../src/checkin.mjs";
-import { getCheckinStatus, getUserGroups, postCheckin } from "../src/api.mjs";
+import { getCheckinStatus, postCheckin } from "../src/api/checkin.mjs";
+import { getUserGroups } from "../src/api/account.mjs";
 import { signIn, validateAccessToken } from "../src/signin.mjs";
 import { groupsOf, knownAccounts } from "../src/state.mjs";
 import { syncAccount } from "../src/sync.mjs";
-import { formatQuota, quotaAsNumber, quotaInfo } from "../src/util.mjs";
+import { formatQuota, quotaAsNumber, quotaInfo } from "../src/quota.mjs";
 import { ACCESS_TOKEN, DEFAULT_KEY, SVIP_KEY, VIP_KEY, startNewAPI } from "./mock-newapi.mjs";
 
 /** 生成同时支持两个分组的聚合 token。 */
@@ -781,8 +782,8 @@ test("a host outside the list never asks for a challenge", async () => {
 // 获取掩码 key
 
 test("a masked list is revealed, GET or POST, whichever the site takes", async () => {
-  // 模拟只有 GET 能取得 key，且不支持批量接口的版本。
-  const site = await startNewAPI({ reveal: "allow", revealMethod: "GET" });
+  // 版本不明的定制站点只在 POST 返回 404/405 后尝试 GET。
+  const site = await startNewAPI({ reveal: "allow", revealMethod: "GET", version: "custom-get" });
   try {
     const signed = await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() });
     const md = authOf(signed).metadata;
@@ -858,7 +859,7 @@ test("unavailable group endpoints stop after the supported fallback", async () =
       });
     };
     assert.deepEqual(await getUserGroups("https://groups.example", ACCESS_TOKEN, "", { fetchImpl }), {});
-    assert.deepEqual(requests, ["/api/user/self/groups", "/api/user/groups"]);
+    assert.deepEqual(requests, status === 404 ? ["/api/user/self/groups", "/api/user/groups"] : ["/api/user/self/groups"]);
   }
 });
 

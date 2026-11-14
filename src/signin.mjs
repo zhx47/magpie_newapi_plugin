@@ -1,25 +1,11 @@
 // 登录问答与账号生成。访问令牌用于管理接口，各分组 API key 用于推理。
 // 先读取账号、分组和已有 token，再创建或询问缺少的 key。
 
-import {
-  getStatus,
-  getUserSelf,
-  getPricing,
-  isAuthError,
-  revealTokenKeys,
-  tokenUsable,
-} from "./api.mjs";
-import {
-  cleanLabel,
-  hostOf,
-  isMaskedKey,
-  normalizeApiKey,
-  normalizeBase,
-  sortGroups,
-} from "./util.mjs";
-import { TtlCache, cacheKey, groupsOf, knownAccounts, savedAccount } from "./state.mjs";
-import { checkKey, createKey } from "./sync.mjs";
-import { accountGroups, groupsFromTokens, readSiteGroups, readTokenList } from "./sites.mjs";
+import { cleanLabel, hostOf, isMaskedKey, normalizeApiKey, normalizeBase, sortGroups } from "./util.mjs";
+import { groupsOf, knownAccounts, savedAccount } from "./state.mjs";
+import { checkKey, createKeys } from "./keys.mjs";
+import { survey } from "./login-survey.mjs";
+import { accountGroups } from "./sites.mjs";
 import { createdIn, forgetLogin, loginKey, markAsked, wasAsked } from "./session.mjs";
 import { bindLanguage, errorText, t, withLanguage, words } from "./i18n.mjs";
 
@@ -38,113 +24,6 @@ export function validateAccessToken(value) {
   if (!s) return t("Enter the site's access token (not an sk- API key)");
   if (/^sk-/i.test(s)) return t("That is a relay API key. Use the access token from the site's account settings.");
   return undefined;
-}
-
-/** 将可用 token 按分组归类。 */
-export function tokensByGroup(tokens, defaultGroupName) {
-  const out = {};
-  for (const t of tokens) {
-    if (!tokenUsable(t)) continue;
-    const group = t.group || defaultGroupName || "default";
-    (out[group] ??= []).push(t);
-  }
-  return out;
-}
-
-// 多轮问答复用查询结果，避免每次提问都重新读取站点。
-const surveys = new TtlCache(60_000);
-
-/** 查询登录所需的信息。失败提示保存文案键，使用时再翻译，避免缓存旧语言。 */
-async function surveyOnce(inputs, fetchImpl, specialHosts) {
-  const base = normalizeBase(inputs?.baseURL);
-  const token = String(inputs?.accessToken ?? "").trim();
-  const userId = String(inputs?.userId ?? "").trim();
-  if (!base) return { failed: "Enter an http(s) URL, e.g. https://newapi.example.com" };
-  if (!token) return { failed: "Enter the site's access token (not an sk- API key)" };
-
-  let status = null;
-  try {
-    status = await getStatus(base, { fetchImpl, timeout: 8000 });
-  } catch {
-    // 状态接口只提供显示设置，不影响凭据校验。
-  }
-
-  let self;
-  let unreachable = false;
-  try {
-    self = await getUserSelf(base, token, userId, { fetchImpl });
-  } catch (e) {
-    if (isAuthError(e)) {
-      return {
-        failed: userId
-          ? "The site refused the access token ({why}). Check the token, and the user id."
-          : "The site refused the access token ({why}). Older New API needs your user id — fill the User id field.",
-        reason: e,
-      };
-    }
-    // 暂时无法读取用户信息时保留输入；若完全无法连接且没有 key，最终登录会失败。
-    unreachable = e?.status === 0;
-    self = { id: Number(userId) || 0, username: "", group: "", quota: 0, usedQuota: 0, requestCount: 0 };
-  }
-
-  const [groups, pricing, tokens] = await Promise.all([
-    readSiteGroups({ base, token, userId, self, fetchImpl, specialHosts }).catch(() => ({})),
-    getPricing(base, token, userId, { fetchImpl }).catch(() => null),
-    readTokenList({ base, token, userId, self, fetchImpl, specialHosts }).catch(() => []),
-  ]);
-
-  const byGroup = tokensByGroup(tokens, self.group);
-  // 列表中的明文 key 可直接使用；只有掩码或空 key 才需要 reveal。
-  const wantReveal = [];
-  const plain = new Map();
-  for (const [group, list] of Object.entries(byGroup)) {
-    const newest = newestToken(list);
-    if (!newest) continue;
-    const listed = String(newest.key ?? "").trim();
-    if (listed && !isMaskedKey(listed)) plain.set(group, listed);
-    else wantReveal.push(newest.id);
-  }
-  let revealed = new Map();
-  if (wantReveal.length) {
-    try {
-      revealed = await revealTokenKeys(base, token, userId, wantReveal, { fetchImpl });
-    } catch {
-      revealed = new Map();
-    }
-  }
-
-  // 每组选择 ID 最大的可用 token，使用明文或 reveal 返回的 key。
-  const fromTokens = {};
-  for (const [group, list] of Object.entries(byGroup)) {
-    if (plain.has(group)) {
-      fromTokens[group] = plain.get(group);
-      continue;
-    }
-    const newest = newestToken(list);
-    const key = newest ? revealed.get(newest.id) : "";
-    if (key) fromTokens[group] = key;
-  }
-
-  // 部分站点的聚合 token 支持未公开在分组表中的分组，也需加入账号。
-  for (const group of groupsFromTokens(base, tokens, specialHosts)) {
-    if (!(group in groups)) groups[group] = { ratio: 0, desc: "" };
-  }
-
-  return { base, token, userId, status, self, unreachable, groups, pricing, tokens, revealed, byGroup, fromTokens };
-}
-
-/** 按 ID 降序选择一个 token；传入列表已过滤不可用项。 */
-function newestToken(list) {
-  return [...list].sort((a, b) => b.id - a.id)[0];
-}
-
-/** 按站点、令牌和用户 ID 缓存查询结果一分钟。 */
-function survey(inputs, fetchImpl, specialHosts) {
-  const base = normalizeBase(inputs?.baseURL);
-  const token = String(inputs?.accessToken ?? "").trim();
-  if (!base || !token) return surveyOnce(inputs, fetchImpl, specialHosts);
-  const key = cacheKey(base, "signin", token, String(inputs?.userId ?? ""));
-  return surveys.getOr(key, 60_000, () => surveyOnce(inputs, fetchImpl, specialHosts));
 }
 
 /** 合并站点 token、已有账号、本次创建和手填的分组 key。 */
@@ -256,19 +135,12 @@ async function questionFor(inputs, { directory, fetchImpl, specialHosts } = {}) 
   let left = pending;
   if (pending.length && autoCreate === "yes") {
     const todo = pending.filter((group) => !wasAsked(session, group));
-    for (const group of todo) {
-      const key = await createKey({
-        base: found.base,
-        token: found.token,
-        userId: found.userId,
-        label: cleanLabel(inputs?.siteLabel, hostOf(found.base)),
-        group,
-        tokens: found.tokens ?? [],
-        fetchImpl,
-        specialHosts,
-      }).catch(() => undefined);
-      markAsked(session, group, key);
-    }
+    const result = await createKeys({
+      base: found.base, token: found.token, userId: found.userId,
+      label: cleanLabel(inputs?.siteLabel, hostOf(found.base)), groups: todo,
+      tokens: found.tokens, self: found.self, version: found.status?.version, fetchImpl, specialHosts,
+    });
+    for (const group of result.attempted) markAsked(session, group, result.keys[group]);
     left = pending.filter((g) => !keys[g] && !createdIn(session)[g]);
   }
 
@@ -395,11 +267,9 @@ async function signInFor(rawInputs, { directory, fetchImpl, specialHosts } = {})
   if (inputs?.autoCreate === "yes") {
     // 直接调用 authorize 时也可创建 token；问答阶段已尝试过的分组跳过。
     const todo = sortGroups(siteGroups.filter((g) => !keys[g] && !wasAsked(session, g)));
-    for (const group of todo) {
-      const key = await createKey({ base, token, userId, label, group, tokens, fetchImpl, specialHosts }).catch(() => undefined);
-      markAsked(session, group, key);
-      if (key) keys[group] = key;
-    }
+    const result = await createKeys({ base, token, userId, label, groups: todo, tokens, self, version: status?.version, fetchImpl, specialHosts });
+    for (const group of result.attempted) markAsked(session, group, result.keys[group]);
+    Object.assign(keys, result.keys);
   }
 
   // 无法连接站点且没有可用 key 时，不能确认账号可用。

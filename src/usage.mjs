@@ -1,31 +1,18 @@
 // 将账号余额和已用额度合并为一个用量窗口，并提示需要处理的分组 key。
 
-import { getStatus, getUserSelf } from "./api.mjs";
-import { caches, cacheKey, groupsMissing, groupsNeedingAttention, groupsOf } from "./state.mjs";
+import { getUserSelf } from "./api/account.mjs";
+import { caches, cacheKey } from "./cache.mjs";
+import { groupsMissing, groupsNeedingAttention, groupsOf } from "./state.mjs";
 
-import { formatQuota, quotaAsNumber, quotaInfo, quotaUnit } from "./util.mjs";
+import { accountQuota, formatQuota, quotaAsNumber, quotaUnit } from "./quota.mjs";
+import { readStatus } from "./site-info.mjs";
 import { t } from "./i18n.mjs";
 
 /** 用户余额缓存 30 秒，减少用量页面的重复请求。 */
 export async function readAccount(md, opts = {}) {
   const base = md.baseURL;
-  const key = cacheKey(base, "self", md.accessToken);
-  return caches.usage.getOr(key, 30_000, () => retried(() => getUserSelf(base, md.accessToken, md.userId, { ...opts, timeout: 10_000 })));
-}
-
-/** 连接失败（status 0）时重试一次。 */
-async function retried(fn) {
-  try {
-    return await fn();
-  } catch (e) {
-    if (e?.status !== 0 || e.code === "cancelled") throw e;
-    return fn();
-  }
-}
-
-/** 站点显示设置缓存十分钟。 */
-export async function readStatus(md, opts = {}) {
-  return caches.status.getOr(cacheKey(md.baseURL, "status"), 10 * 60_000, () => getStatus(md.baseURL, { ...opts, timeout: 8000 }));
+  const key = cacheKey(base, "self", md.accessToken, md.userId);
+  return caches.usage.getOr(key, 30_000, () => getUserSelf(base, md.accessToken, md.userId, { ...opts, timeout: 10_000 }));
 }
 
 /** 生成 Magpie 用量结果；用户信息读取失败时抛错，由入口保留账号登录状态。 */
@@ -33,20 +20,12 @@ export async function buildUsage(md, opts = {}) {
   const self = await readAccount(md, opts);
   let status;
   try {
-    status = await readStatus(md, opts);
+    status = await readStatus(md.baseURL, opts);
   } catch {
     status = null;
   }
 
-  const info = quotaInfo({
-    quota_per_unit: status?.quotaPerUnit ?? md.status?.quotaPerUnit,
-    display_in_currency: status?.displayInCurrency ?? md.status?.currency,
-    quota_display_type: status?.quotaDisplayType ?? md.status?.quotaDisplayType,
-    custom_currency_symbol: status?.customCurrencySymbol ?? md.status?.currencySymbol,
-    custom_currency_exchange_rate: status?.customCurrencyExchangeRate ?? md.status?.currencyRate,
-    // 人民币金额在美元基准上乘以 usd_exchange_rate。
-    usd_exchange_rate: status?.usdExchangeRate ?? md.status?.usdExchangeRate,
-  });
+  const info = accountQuota(md.status, status);
 
   const windows = [walletWindow(self, info)];
 

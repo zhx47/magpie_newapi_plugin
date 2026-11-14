@@ -91,7 +91,7 @@ if (process.env.NEWAPI_PRESS_CHECKIN === "1") {
   const state = await instance.auth.checkin(async () => auth);
   console.log("checkin     :", state.outcome, "|", state.message);
 } else {
-  const { getCheckinStatus } = await import("../src/api.mjs");
+  const { getCheckinStatus } = await import("../src/api/checkin.mjs");
   const s = await getCheckinStatus(md.baseURL, signed.key, md.userId);
   console.log(
     "checkin     :",

@@ -1,6 +1,6 @@
-// 共用工具：地址与 key 处理、缓存哈希、额度换算及带超时的 fetch。
+// 地址、key、缓存标识与日志脱敏。
 
-import { numberText, t } from "./i18n.mjs";
+import { createHash } from "node:crypto";
 
 /** 管理和推理请求统一使用 Codex CLI 格式的 User-Agent，兼容按 UA 过滤请求的站点。 */
 export const USER_AGENT = "codex_cli_rs/0.146.1 (Ubuntu 22.4.0; x86_64) WindowsTerminal";
@@ -54,15 +54,9 @@ export function joinURL(base, path) {
   return p ? `${b}/${p}` : b;
 }
 
-/** 非加密哈希，用于内存缓存键，不用于安全校验。 */
+/** 缓存和会话标识使用完整 SHA-256，避免凭据或拼接字段碰撞。 */
 export function hashKey(s) {
-  let h = 2166136261;
-  const str = String(s ?? "");
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(36);
+  return createHash("sha256").update(String(s ?? "")).digest("hex");
 }
 
 /** 密钥显示时只保留前四位和后四位。 */
@@ -102,75 +96,4 @@ export function sortGroups(names) {
     if (b === "default") return 1;
     return a.localeCompare(b);
   });
-}
-
-/**
- * 读取站点额度显示设置。quota_per_unit 是一个美元单位对应的额度点数。
- * 货币显示使用币种及汇率，TOKENS 模式保留原始额度。
- */
-export function quotaInfo(status) {
-  const perUnit = Number(status?.quota_per_unit) > 0 ? Number(status.quota_per_unit) : 500000;
-  const displayType = String(status?.quota_display_type ?? "").toUpperCase();
-  const currency = status?.display_in_currency !== false && displayType !== "TOKENS";
-  const symbol =
-    displayType === "CNY"
-      ? "¥"
-      : displayType === "CUSTOM"
-        ? String(status?.custom_currency_symbol ?? "") || "¤"
-        : displayType === "USD"
-          ? "$"
-          : String(status?.custom_currency_symbol ?? "") || "$";
-  // USD 汇率为 1，CNY 使用 usd_exchange_rate，CUSTOM 使用自定义汇率，TOKENS 不换算货币。
-  const usdRate = Number(status?.usd_exchange_rate ?? status?.price) > 0 ? Number(status?.usd_exchange_rate ?? status?.price) : 1;
-  const customRate =
-    Number(status?.custom_currency_exchange_rate) > 0 ? Number(status.custom_currency_exchange_rate) : 1;
-  const rate =
-    displayType === "CNY" ? usdRate : displayType === "CUSTOM" ? customRate : 1;
-  return { perUnit, currency, symbol, rate, displayType };
-}
-
-/** 按站点设置将额度格式化为金额或原始点数。 */
-export function formatQuota(quota, info) {
-  const q = Number(quota);
-  if (!Number.isFinite(q)) return "—";
-  if (!info?.currency) return `${numberText(Math.round(q))} ${t("quota")}`;
-  const money = (q / info.perUnit) * (info.rate || 1);
-  // 金额不足一个单位时增加小数位，避免小额余额显示为零。
-  const digits = Math.abs(money) >= 1 ? 2 : 4;
-  return `${info.symbol}${numberText(money, { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
-}
-
-/** 将额度换算为钱包窗口使用的数值，不带货币符号。 */
-export function quotaAsNumber(quota, info) {
-  const q = Number(quota) || 0;
-  if (!info?.currency) return q;
-  return Number(((q / info.perUnit) * (info.rate || 1)).toFixed(6));
-}
-
-/** 钱包窗口显示的货币单位。 */
-export function quotaUnit(info) {
-  return info?.currency ? info.symbol || "$" : t("quota");
-}
-
-/** 为 fetch 设置超时，并转发调用方的取消信号。 */
-export async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => {
-    const reason = new Error(t("the request timed out after {ms} ms", { ms: timeoutMs }));
-    reason.name = "TimeoutError";
-    reason.timeoutMs = timeoutMs;
-    ctrl.abort(reason);
-  }, Math.max(1, timeoutMs));
-  const outer = init?.signal;
-  const onAbort = () => ctrl.abort(outer?.reason);
-  if (outer) {
-    if (outer.aborted) ctrl.abort(outer.reason);
-    else outer.addEventListener("abort", onAbort, { once: true });
-  }
-  try {
-    return await fetchImpl(url, { ...init, signal: ctrl.signal });
-  } finally {
-    clearTimeout(timer);
-    if (outer) outer.removeEventListener("abort", onAbort);
-  }
 }

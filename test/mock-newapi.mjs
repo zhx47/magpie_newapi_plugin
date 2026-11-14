@@ -117,6 +117,7 @@ const GROUPS = {
 export async function startNewAPI(options = {}) {
   const state = {
     reveal: options.reveal ?? "allow",
+    version: options.version ?? "v0.12.3",
     // 模拟精简 token 列表和多分组 token。
     leanList: options.leanList ?? false,
     multiGroup: options.multiGroup ?? false,
@@ -200,7 +201,7 @@ export async function startNewAPI(options = {}) {
       json({
         success: true,
         data: {
-          version: "0.9.0-test",
+          version: state.version,
           system_name: "Test New API",
           quota_per_unit: state.quotaPerUnit,
           display_in_currency: state.displayInCurrency,

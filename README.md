@@ -24,6 +24,8 @@ magpie plugin login newapi
 
 插件会先从站点已有 token 中读取分组 key。有分组仍缺 key 时，会询问是否创建 token；选择不创建或创建后仍取不到 key，再逐个填写。输入框留空可以跳过该分组。
 
+完整 key 的读取按 New API 版本选择：旧版直接用列表明文，`v0.11.4-alpha.4` 起用单个 POST，`v0.12.3` 起用批量接口。已有 token 只是无法读取 key 时不会再创建一个；确实缺少多组 token 时，创建后集中读取一次列表。版本不明的定制站点采用有限的兼容流程，细节见 [完整 key 的读取](docs/plugin.md#完整-key-的读取)。
+
 以后补 key 或增加站点，再运行 `magpie plugin login newapi`。选择已有账号可以复用已保存的访问令牌和分组 key。
 
 ## 模型与请求

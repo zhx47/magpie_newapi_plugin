@@ -1,24 +1,22 @@
 // 登录问答的临时记录，避免 ask 和 authorize 为同一分组重复创建 token。
 // 按站点、令牌、用户 ID 和站点标识区分会话，只保存在内存中。
 
+import { TtlCache } from "./cache.mjs";
+import { hashKey } from "./util.mjs";
+
 const TTL_MS = 10 * 60_000;
 
 /** 生成本次登录的会话标识。 */
 export function loginKey(inputs, base) {
-  return [base || inputs?.baseURL || "", inputs?.accessToken || "", inputs?.userId ?? "", inputs?.siteLabel ?? ""].join("\u0000");
+  return hashKey(JSON.stringify([base || inputs?.baseURL || "", inputs?.accessToken || "", inputs?.userId ?? "", inputs?.siteLabel ?? ""]));
 }
 
 /** 会话记录使用十分钟滑动过期时间。 */
-const ledger = new Map();
+const ledger = new TtlCache(TTL_MS);
 
 function entryOf(id) {
-  const now = Date.now();
-  let entry = ledger.get(id);
-  if (!entry || now - entry.at > TTL_MS) {
-    entry = { at: now, created: new Map(), asked: new Set() };
-    ledger.set(id, entry);
-  }
-  entry.at = now;
+  const entry = ledger.get(id) ?? { created: new Map(), asked: new Set() };
+  ledger.set(id, entry);
   return entry;
 }
 

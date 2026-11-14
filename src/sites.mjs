@@ -1,7 +1,8 @@
 // 按主机名选择站点适配器，处理分组和 token 接口的差异。
 // 未匹配的站点使用通用 New API 接口。
 
-import { getUserGroups, listTokens } from "./api.mjs";
+import { getUserGroups } from "./api/account.mjs";
+import { listTokens } from "./api/tokens.mjs";
 import { HOSTS as HYXWARE_HOSTS, groupsServed, readTokens as readHyxwareTokens } from "./hyxware.mjs";
 import * as agentrouter from "./agentrouter.mjs";
 
@@ -32,17 +33,17 @@ export function siteFor(base, hosts) {
 }
 
 /** 读取 token 列表。通用接口每个 token 一条，聚合 token 适配器可按分组展开。 */
-export async function readTokenList({ base, token, userId = "", self, fetchImpl, specialHosts, budgetMs } = {}) {
+export async function readTokenList({ base, token, userId = "", self, version, signal, fetchImpl, specialHosts, budgetMs } = {}) {
   const site = siteFor(base, specialHosts);
-  if (site) return site.readTokens({ base, token, userId, self, fetchImpl, budgetMs });
-  return listTokens(base, token, userId, { fetchImpl });
+  if (site) return site.readTokens({ base, token, userId, self, version, signal, fetchImpl, budgetMs });
+  return listTokens(base, token, userId, { version, signal, fetchImpl });
 }
 
 /** 默认读取可选分组表，适配器可改为当前用户组。 */
-export async function readSiteGroups({ base, token, userId = "", self, fetchImpl, specialHosts } = {}) {
+export async function readSiteGroups({ base, token, userId = "", self, version, signal, fetchImpl, specialHosts } = {}) {
   const site = siteFor(base, specialHosts);
-  if (site?.readGroups) return site.readGroups({ base, token, userId, self, fetchImpl });
-  return getUserGroups(base, token, userId, { fetchImpl });
+  if (site?.readGroups) return site.readGroups({ base, token, userId, self, version, signal, fetchImpl });
+  return getUserGroups(base, token, userId, { version, signal, fetchImpl });
 }
 
 /** 让适配器按站点权限规则调整账号的有效分组。 */

@@ -49,7 +49,7 @@ flowchart TD
     J --> D
 ```
 
-模型发现会联网读取状态、端点信息和模型列表，但不会执行账号同步或创建 token。账号同步安排在用量和签到入口中。
+模型发现会联网读取端点信息和模型列表，但不会执行账号同步或创建 token。账号同步安排在用量和签到入口中。
 
 ## 账号与凭据
 
@@ -111,41 +111,50 @@ flowchart TD
 
 ### 完整 key 的读取
 
-[api.mjs](../src/api.mjs) 按以下顺序读取：
+[api/version.mjs](../src/api/version.mjs) 集中保存接口的版本边界，[api/tokens.mjs](../src/api/tokens.mjs) 按 `/api/status` 返回的版本直接选择读取方式：
 
-1. `POST /api/token/batch/keys`，每批最多 100 个 ID。
-2. 对未取得的 ID 调用 `POST /api/token/:id/key`。
-3. 单个 POST 返回 404/405 时，再尝试 `GET /api/token/:id/key`。
+| 版本 | 完整 key 的来源 |
+| --- | --- |
+| `v0.11.4-alpha.4` 之前 | token 列表返回明文，不调用新增的 key 接口 |
+| `v0.11.4-alpha.4` 起，`v0.12.3` 之前 | `POST /api/token/:id/key` |
+| `v0.12.3` 起 | `POST /api/token/batch/keys`，每批最多 100 个 ID |
+| 版本缺失、开发占位值 `v0.0.0`、nightly 或自定义字符串 | 先使用单个 POST；只有 404/405 时才兼容定制站点的 GET，方法按账号缓存 10 分钟 |
 
-返回掩码不算成功。单个 reveal 的 401/403 会结束该 ID 的读取；Cloudflare/Turnstile 错误交给调用方处理。取得的 key 保留，其余分组可以手填。
+边界对照 New API 的本地 Git 历史和发布标签确认：`d67f446b6` 引入掩码及单个 POST，首次包含它的标签为 `v0.11.4-alpha.4`；`12a48c620` 引入批量接口，首次发布标签为 `v0.12.3`。原版没有 `GET /api/token/:id/key`，GET 仅用于版本不明的定制站点。预发布版本按已确认的边界处理，例如 `v0.11.4-alpha.3` 仍读列表明文，`v0.12.3-rc.1` 保守使用单个 POST。
+
+列表已有明文时始终直接使用。掩码不算成功，已知版本的批量缺项、权限拒绝或接口失败不会触发逐个接口探测。取得的 key 保留，其余分组可以手填。通用分组接口同样按版本选择：`v0.3.0.1` 起使用带认证的 `/api/user/self/groups`，旧版使用 `/api/user/groups`；版本不明时只在新地址返回 404 后使用旧地址，空结果和连接失败不会触发换地址。
 
 ### 自动创建
 
 首次登录是否创建由登录提问中的 `autoCreate` 决定；插件选项 `auto-create-keys` 控制后续同步，两者不是同一个开关。
 
-通用创建流程是 `POST /api/token/`，随后重新列出 token，根据新出现的 ID 和分组找到创建结果，再读取完整 key。名称以 `magpie-` 开头，最多 50 个字符。创建参数使用无限 token 额度、无过期时间、无 IP 限制和无模型限制；实际请求仍受站点钱包及权限控制。
+[keys.mjs](../src/keys.mjs) 统一处理登录和同步的 key 选择、获取与创建。普通站点每组选 ID 最大的可用 token；AgentRouter 的第一条规则由适配器先处理。已有 token 只是无法读取明文时不会创建第二个，无法确认 token 列表时也不会创建。
+
+确实缺 token 时，逐组 `POST /api/token/`，全部创建结束后只重新读取一次列表。按新 ID、分组和本次提交的名称查找结果；已是明文则直接使用，否则按版本读取。名称以 `magpie-` 开头，最多 50 个字符。创建参数使用无限 token 额度、无过期时间、无 IP 限制和无模型限制；实际请求仍受站点钱包及权限控制。
 
 [session.mjs](../src/session.mjs) 用内存记录保存本轮已尝试的分组和创建结果，避免动态提问与 `authorize` 重复创建。记录按登录身份区分，闲置 10 分钟后过期，登录完成后清除。
 
 ## 后续同步
 
-[sync.mjs](../src/sync.mjs) 在读取用量时按 10 分钟间隔运行；签到入口通过 `force: true` 跳过这个间隔。同步节流记录在内存中，按站点地址和 User id 区分，重启后重新建立。
+[sync.mjs](../src/sync.mjs) 在读取用量时按 10 分钟间隔运行；签到入口通过 `force: true` 跳过这个间隔。同步按站点、令牌、User id 和创建选项区分，记录有容量上限，重启后重新建立。同一账号的并发同步共用进行中的请求，`force` 不会重复启动这一轮同步。
 
 同步从已保存的分组表出发：
 
 1. 读取站点当前分组，更新倍率和描述。读取不到时保留已有表；站点明确给出分组表时，原来存在而现在缺失的组标为 `gone`。
 2. 对缺 key、未标 `tried` 且未消失的组，从已有 token 中寻找 key。
-3. 开启自动创建且仍缺 key 时尝试创建；未取得结果的组记为 `tried`。
-4. 并发检查现有 key。有效结果可清除 `refused`；连接错误保留旧判断，其他不可用结果标为 `refused`。
+3. 开启自动创建且确认缺 token 时集中创建；已发起创建但未取得 key 的组记为 `tried`，预算耗尽前未处理的组不标记。
+4. 以最多 6 个并发检查现有 key。有效结果可清除 `refused`；只有明确的 401/403 认证拒绝标为 `refused`，连接错误、限流、服务故障和质询保留旧判断。
 5. 分组表发生变化时返回更新结果，由入口写回账号并清除相关模型和用量缓存。
 
-默认同步预算为 8 秒，部分步骤通过超时竞争返回已取得的结果。它不是所有底层请求的统一取消期限；HTTP 请求还有各自的超时。
+默认同步预算为 8 秒，各步骤共用取消信号。预算耗尽后不启动新请求，并取消进行中的请求；异步步骤只返回数据，同步函数在步骤结束后统一应用状态，因此迟到的结果不会修改已返回的分组。适配器需要用户信息时本轮只读取一次，分组和 token 查询共用它。
+
+HTTP 重试只位于 [api/transport.mjs](../src/api/transport.mjs)：GET 的连接失败或超时最多重试一次，取消和 HTTP 业务错误不重试；POST 不自动重试，避免创建请求重复执行。HTTP 超时覆盖响应正文读取。PoW 提交被站点拒绝后获取新题再提交属于业务流程，独立于 HTTP 重试。
 
 `refused` 的组不会用于正常模型发现和推理。`gone` 的组保留原 key，站点重新提供该组时可恢复。已有组的 key 被拒后，通常需要重新登录替换；通用同步不会自动为它轮换到另一条 key。
 
 ## 模型发现和协议选择
 
-[models.mjs](../src/models.mjs) 从已保存分组中的可用 key 出发，读取 `/api/status`、`/api/pricing` 和各分组的 `/v1/models`。部分分组读不到模型时尝试账号级 `/api/user/models`。不带分组参数的账号列表可能是多个分组的并集，无法精确证明某个 key 的模型权限，最终请求仍以站点响应为准。
+[models.mjs](../src/models.mjs) 从已保存分组中的可用 key 出发，读取 `/api/pricing` 和各分组的 `/v1/models`，不再读取未使用的站点状态。部分分组读不到模型时尝试账号级 `/api/user/models`。不带分组参数的账号列表可能是多个分组的并集，无法精确证明某个 key 的模型权限，最终请求仍以站点响应为准。
 
 公开端点信息用于判断协议和过滤非对话模型。只提供 embeddings、图片、视频或 rerank 等端点的模型不会进入对话列表；端点信息不可读时按 Chat Completions 处理。
 
@@ -209,7 +218,7 @@ loader 的 `apiKey` 是占位值 `magpie-newapi`。管理访问令牌不会被�
 
 普通钱包窗口参与 Magpie 的额度路由。总额小于 0.01 个显示单位时只显示剩余读数，并标为 `aside`，不提供比例。钱包没有重置时间，所以无法按订阅周期估算整窗额度。
 
-[util.mjs](../src/util.mjs) 根据站点显示配置换算：
+[quota.mjs](../src/quota.mjs) 根据站点显示配置换算：
 
 | 类型 | 换算 |
 | --- | --- |
@@ -284,7 +293,7 @@ nonce 是 8 位十六进制字符串，按 ASCII 字符拼接；难度按比特�
 
 ## 缓存超时和错误处理
 
-[state.mjs](../src/state.mjs) 的通用缓存只保存在内存中，每个缓存最多 64 项。状态及部分公开信息按站点缓存，模型与 key 判定按站点、分组和 key 区分；长字符串通过非加密哈希缩短缓存键，这不是凭据加密。
+[cache.mjs](../src/cache.mjs) 的通用缓存只保存在内存中，每个缓存默认最多 64 项；hyxware 详情缓存最多 256 项。站点状态按站点复用，账号数据按凭据及 User id 分区，模型与 key 判定按站点、分组和 key 区分。
 
 | 内容 | 有效期 |
 | --- | --- |
@@ -297,7 +306,7 @@ nonce 是 8 位十六进制字符串，按 ASCII 字符拼接；难度按比特�
 
 通用 `getOr` 不缓存抛错、null、空数组和空字符串。key 检查与模型发现共享 `/v1/models` 的缓存，减少重复请求。
 
-管理接口单次请求默认超时 8 秒，token 列表和分组模型为 10 秒，pricing 默认 15 秒。HTTP 包装层对尚未收到响应的连接错误重试一次；部分读取入口还有自己的连接重试。收到业务响应后按具体结果处理。
+管理接口单次请求默认超时 8 秒，token 列表和分组模型为 10 秒，pricing 默认 15 秒，包含正文读取。GET 连接失败或超时最多在 HTTP 层重试一次，业务层不再叠加重试；取消及 POST 不自动重试。
 
 所有管理和推理请求使用 [util.mjs](../src/util.mjs) 中固定的 Codex CLI User-Agent；知道 User id 时附加 `New-Api-User`。推理转发沿用宿主传入的请求选项和取消信号。
 
@@ -322,17 +331,24 @@ nonce 是 8 位十六进制字符串，按 ASCII 字符拼接；难度按比特�
 | 文件 | 职责 |
 | --- | --- |
 | `index.mjs` | 插件入口、选项、钩子、账号写回 |
-| `src/api.mjs` | HTTP 信封、管理 API、模型列表、验证错误 |
-| `src/signin.mjs` / `src/session.mjs` | 登录提问、key 合并、创建尝试记录 |
-| `src/state.mjs` / `src/sync.mjs` | 账号视图、缓存、分组同步和 key 检查 |
+| `src/api/transport.mjs` | HTTP 信封、超时、取消、单层重试和验证错误 |
+| `src/api/account.mjs` / `tokens.mjs` / `models.mjs` / `checkin.mjs` | 按职责拆分的具体接口与响应解析 |
+| `src/api/version.mjs` | 已验证的接口版本边界 |
+| `src/signin.mjs` / `src/login-survey.mjs` / `src/session.mjs` | 登录提问、站点快照、问答中的创建记录 |
+| `src/keys.mjs` | 共用 token 选择、明文读取、集中创建和 key 检查 |
+| `src/state.mjs` / `src/sync.mjs` | 账号视图、分组同步 |
+| `src/cache.mjs` / `src/site-info.mjs` | 并发缓存、凭据分区、共用站点设置和定价 |
+| `src/async.mjs` | 并发上限和一组操作的时间预算 |
 | `src/models.mjs` / `src/protocols.mjs` | 模型发现、模型身份、协议选择和 SDK 声明 |
 | `src/fetch.mjs` | 站点 URL、认证头和裸模型名还原 |
-| `src/usage.mjs` / `src/util.mjs` | 钱包显示、货币换算、URL 和超时工具 |
+| `src/usage.mjs` / `src/quota.mjs` / `src/util.mjs` | 钱包显示、共用货币换算、URL 和脱敏工具 |
 | `src/checkin.mjs` / `src/runanytime.mjs` | 签到结果、验证处理、PoW |
 | `src/sites.mjs` / `src/hyxware.mjs` / `src/agentrouter.mjs` | 主机分派和特化流程 |
 | `src/i18n.mjs` | 提示文案和语言选择 |
 | `src/locale.mjs` | 异步读取和缓存系统显示语言 |
 | `scripts/` / `test/` | 插件检查、凭据扫描、联调和回归测试 |
+
+`cache.mjs` 会合并同一缓存项的进行中读取，失效前启动的旧请求不会重新写回缓存。站点设置跨账号复用；定价、账号模型列表、用量和 token 详情按凭据与用户 ID 分区。缓存键和登录会话标识使用 SHA-256，字段采用结构化编码，避免分隔符碰撞及保留原始凭据。
 
 | 接口 | 使用场景 |
 | --- | --- |
@@ -342,7 +358,8 @@ nonce 是 8 位十六进制字符串，按 ASCII 字符拼接；难度按比特�
 | `GET /api/user/groups` | 分组读取的后备路径 |
 | `GET /api/pricing` | 模型端点、倍率和价格原始信息 |
 | `GET /api/token/` | token 列表；每页 100 条，最多 10 页 |
-| `POST /api/token/batch/keys`、`POST/GET /api/token/:id/key` | 完整 key 读取 |
+| `POST /api/token/batch/keys`、`POST /api/token/:id/key` | 按版本选择的完整 key 读取 |
+| `GET /api/token/:id/key` | 版本不明的定制站点兼容，原版没有此接口 |
 | `POST /api/token/` | 创建推理 token |
 | `GET /api/token/:id` | hyxware token 详情 |
 | `GET /v1/models` | 分组模型发现与 key 检查 |

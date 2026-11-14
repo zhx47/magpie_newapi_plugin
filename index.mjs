@@ -1,11 +1,12 @@
 // OpenCode v1 插件入口。每个账号保存一个站点的分组、key 和显示设置。
 
-import { ChallengeError, isAuthError } from "./src/api.mjs";
+import { ChallengeError, isAuthError } from "./src/api/transport.mjs";
 import { blockedResult, pressCheckin } from "./src/checkin.mjs";
 import { makeFetch } from "./src/fetch.mjs";
 import { buildModels, discover } from "./src/models.mjs";
 import { PROVIDER, nextQuestion, signIn } from "./src/signin.mjs";
-import { accountOf, caches, groupsOf, runtimeMd } from "./src/state.mjs";
+import { accountOf, groupsOf, runtimeMd } from "./src/state.mjs";
+import { caches } from "./src/cache.mjs";
 import { syncAccount } from "./src/sync.mjs";
 import { buildUsage } from "./src/usage.mjs";
 import { errorText, t, withLanguage, words } from "./src/i18n.mjs";
@@ -16,35 +17,43 @@ const pkg = {
   api: "",
 };
 
-/** 供应商选项，同时提供当前语言文案和 Magpie 的多语言字段。 */
+// 选项原文与默认值共用一份定义，读取默认值时无需生成翻译。
+const OPTION_SPECS = [
+  {
+    key: "auto-create-keys",
+    label: "Create missing group keys",
+    description: "Ask the site to create an API token for each group Magpie has no key for.",
+    default: false,
+    confirm: "This creates API tokens named magpie-... on your New API site.",
+  },
+  {
+    key: "expose-all-protocols",
+    label: "List every protocol a model supports",
+    description: "Show a separate model for chat, Responses, Messages and Gemini when the site supports more than one.",
+    default: false,
+  },
+  {
+    key: "prefer-responses",
+    label: "Prefer Responses for GPT-5 and Codex models",
+    description: "Send GPT-5 class models on OpenAI's Responses API when the site offers it.",
+    default: true,
+  },
+  {
+    key: "prefer-anthropic",
+    label: "Prefer Messages for Claude models",
+    description: "Send Claude models on Anthropic's Messages API when the site offers it, keeping thinking and cache control.",
+    default: true,
+  },
+];
+
+/** 生成供应商选项的当前文案和 Magpie 多语言字段。 */
 function optionList() {
-  return [
-    {
-      key: "auto-create-keys",
-      ...words("label", "Create missing group keys"),
-      ...words("description", "Ask the site to create an API token for each group Magpie has no key for."),
-      default: false,
-      ...words("confirm", "This creates API tokens named magpie-... on your New API site."),
-    },
-    {
-      key: "expose-all-protocols",
-      ...words("label", "List every protocol a model supports"),
-      ...words("description", "Show a separate model for chat, Responses, Messages and Gemini when the site supports more than one."),
-      default: false,
-    },
-    {
-      key: "prefer-responses",
-      ...words("label", "Prefer Responses for GPT-5 and Codex models"),
-      ...words("description", "Send GPT-5 class models on OpenAI's Responses API when the site offers it."),
-      default: true,
-    },
-    {
-      key: "prefer-anthropic",
-      ...words("label", "Prefer Messages for Claude models"),
-      ...words("description", "Send Claude models on Anthropic's Messages API when the site offers it, keeping thinking and cache control."),
-      default: true,
-    },
-  ];
+  return OPTION_SPECS.map(({ label, description, confirm, ...option }) => ({
+    ...option,
+    ...words("label", label),
+    ...words("description", description),
+    ...(confirm ? words("confirm", confirm) : {}),
+  }));
 }
 
 /**
@@ -72,7 +81,7 @@ function methodsOf(directory) {
 function optionsOf(input) {
   const read = typeof input?.magpie?.options === "function" ? input.magpie.options(PROVIDER) : {};
 
-  const on = (key) => (typeof read?.[key] === "boolean" ? read[key] : optionList().find((o) => o.key === key)?.default === true);
+  const on = (key) => (typeof read?.[key] === "boolean" ? read[key] : OPTION_SPECS.find((o) => o.key === key)?.default === true);
   return {
     autoCreateKeys: on("auto-create-keys"),
     exposeAllProtocols: on("expose-all-protocols"),

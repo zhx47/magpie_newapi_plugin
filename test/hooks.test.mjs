@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import plugin, { NewAPI } from "../index.mjs";
 import { signIn } from "../src/signin.mjs";
-import { caches } from "../src/state.mjs";
+import { caches } from "../src/cache.mjs";
 import { USER_AGENT } from "../src/util.mjs";
 import { ACCESS_TOKEN, DEFAULT_KEY, VIP_KEY, startNewAPI } from "./mock-newapi.mjs";
 
@@ -574,9 +574,6 @@ test("a key is checked once, not again for each listing", async () => {
 });
 
 test("a slow site does not push a listing past its budget", async () => {
-  const { instance, auth } = { instance: null, auth: null };
-  void instance;
-  void auth;
   // 用较短的同步预算检查返回时间，无需等待宿主完整超时。
   const { syncAccount } = await import("../src/sync.mjs");
   const started = Date.now();
@@ -801,6 +798,7 @@ test("a group that already has a token is reused, not duplicated", async () => {
 test("三个分组只创建一轮 key，authorize 不再建第二轮", async () => {
   const site = await startNewAPI({ reveal: "deny" });
   try {
+    site.state.tokens = []; // 三组确实没有 token，而不是已有 token 的 key 无法读取。
     const directory = tmpdir();
     const instance = await NewAPI({ directory, client: { auth: { set: async () => {} } }, magpie: { options: () => ({}) } });
     const ask = (inputs) => instance.auth.methods[0].ask(inputs);

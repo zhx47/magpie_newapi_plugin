@@ -5,11 +5,11 @@ import path from "node:path";
 import { test } from "node:test";
 
 import { NewAPI } from "../index.mjs";
-import { newapiFetch } from "../src/api.mjs";
+import { newapiFetch } from "../src/api/transport.mjs";
 import { blockedResult, pressCheckin } from "../src/checkin.mjs";
 import { makeFetch } from "../src/fetch.mjs";
 import { errorText, LANGS, locale, setLocale, stringsOf, stringKeys, t, withLanguage } from "../src/i18n.mjs";
-import { formatQuota, quotaInfo, quotaUnit } from "../src/util.mjs";
+import { formatQuota, quotaInfo, quotaUnit } from "../src/quota.mjs";
 import { readAccount, walletWindow } from "../src/usage.mjs";
 import { nextQuestion } from "../src/signin.mjs";
 import { catalogId, displayName } from "../src/models.mjs";
@@ -68,7 +68,7 @@ test("原始额度、金额和空钱包提示全部使用当前语言", async (c
       assert.equal(formatQuota(1234.5, money), language === "de" ? "$1.234,50" : "$1,234.50");
       assert.equal(displayName("example", "gpt-4o", "vip", 0.8, "chat"), language === "de"
         ? "gpt-4o · example · vip · ×0,8" : "gpt-4o · example · vip · ×0.8");
-      assert.equal(catalogId({ siteLabel: "example" }, "vip", "gpt-4o", "chat", ""), "example/vip/gpt-4o");
+      assert.equal(catalogId({ siteLabel: "example" }, "vip", "gpt-4o"), "example/vip/gpt-4o");
       assert.equal(walletWindow({ quota: 1234, usedQuota: 1 }, raw).unit, stringsOf(language).quota);
       const empty = walletWindow({ quota: 0, usedQuota: 0 }, raw);
       assert.equal(empty.display, t("{left} left", { left: `0 ${stringsOf(language).quota}` }));
