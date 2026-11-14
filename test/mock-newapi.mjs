@@ -118,6 +118,8 @@ const GROUPS = {
  *   challenge: "" | "cf" | "turnstile"   （签到接口的行为）
  *   pricingClosed: bool                  （/api/pricing 回 403）
  *   checkinEnabled: bool
+ *   checkinQuota: number                 （签到奖励额度）
+ *   checkinRewardField: "quota_awarded" | "reward"
  *   turnstileCheck: bool                 （/api/status 说需要 Turnstile）
  *   statusTurnstile: bool                （只有 /api/status 说需要，签到接口本身能过：
  *                                         runanytime 就是这种——它挂着 Turnstile，
@@ -148,12 +150,11 @@ export async function startNewAPI(options = {}) {
     quota: options.quota ?? 5_000_000,
     usedQuota: options.usedQuota ?? 1_000_000,
     checkedInToday: options.checkedInToday ?? false,
+    checkinQuota: options.checkinQuota ?? 5000,
+    checkinRewardField: options.checkinRewardField ?? "quota_awarded",
     // 站点的分组及其模型，可变：管理员会增删，测试也一样。
     groups: { ...GROUPS },
     models: { ...GROUP_MODELS },
-    // 有些版本（v1.0.0-rc.46）的 GET/POST 都只有 /api/user/checkin，
-    // self 那条路由在它们那里是 404。
-    legacyCheckinOnly: options.legacyCheckinOnly ?? false,
     // runanytime 那类站点：签到前必须先解一道 PoW
     pow: options.pow ?? null,
     // 前 N 次提交回「题不对」，用来测重取一道题再试
@@ -418,7 +419,7 @@ export async function startNewAPI(options = {}) {
     }
 
     // ---- check-in ----
-    if (url.pathname === "/api/user/checkin" && req.method === "GET" && state.legacyCheckinOnly) {
+    if (url.pathname === "/api/user/checkin" && req.method === "GET") {
       if (bearer !== ACCESS_TOKEN) return json({ success: false, message: "unauthorized" }, 401);
       json({
         success: true,
@@ -428,9 +429,9 @@ export async function startNewAPI(options = {}) {
           max_quota: 10000,
           stats: {
             checked_in_today: state.checkedInToday,
-            records: state.checkedInToday ? [{ checkin_date: today(), quota_awarded: 5000 }] : [],
+            records: state.checkedInToday ? [{ checkin_date: today(), quota_awarded: state.checkinQuota }] : [],
             total_checkins: state.checkedInToday ? 1 : 0,
-            total_quota: state.checkedInToday ? 5000 : 0,
+            total_quota: state.checkedInToday ? state.checkinQuota : 0,
             checkin_count: state.checkedInToday ? 1 : 0,
           },
         },
@@ -438,29 +439,8 @@ export async function startNewAPI(options = {}) {
       return;
     }
 
-    if (url.pathname === "/api/user/self/checkin" && req.method === "GET") {
+    if (url.pathname === "/api/user/checkin" && req.method === "POST") {
       if (bearer !== ACCESS_TOKEN) return json({ success: false, message: "unauthorized" }, 401);
-      if (state.legacyCheckinOnly) return json({ error: { message: "Invalid URL (GET /api/user/self/checkin)" } }, 404);
-      json({
-        success: true,
-        data: {
-          enabled: state.checkinEnabled,
-          min_quota: 1000,
-          max_quota: 10000,
-          stats: {
-            checked_in_today: state.checkedInToday,
-            records: state.checkedInToday ? [{ checkin_date: today(), quota_awarded: 5000 }] : [],
-            total_checkins: 0,
-            total_quota: 0,
-          },
-        },
-      });
-      return;
-    }
-
-    if (url.pathname === "/api/user/self/checkin" && req.method === "POST") {
-      if (bearer !== ACCESS_TOKEN) return json({ success: false, message: "unauthorized" }, 401);
-      if (state.legacyCheckinOnly) return json({ error: { message: "Invalid URL (POST /api/user/self/checkin)" } }, 404);
       if (state.pow) {
         if (state.powRejected < state.powRejectFirst) {
           state.powRejected++;
@@ -482,35 +462,9 @@ export async function startNewAPI(options = {}) {
         return;
       }
       state.checkedInToday = true;
-      state.quota += 5000;
+      state.quota += state.checkinQuota;
       state.checkedIn.push(today());
-      json({ success: true, message: "Check-in successful", data: { quota_awarded: 5000, checkin_date: today() } });
-      return;
-    }
-
-    if (url.pathname === "/api/user/checkin" && req.method === "POST") {
-      // 老路径：只有老布局的站点用来真正签到；其他站点回 404，
-      // 除非测试要求旧版的那个 reward 形状或这是 PoW 站点。
-      if (!options.legacyCheckin && !state.legacyCheckinOnly && !state.pow) {
-        json({ success: false, message: "not found" }, 404);
-        return;
-      }
-      if (bearer !== ACCESS_TOKEN) return json({ success: false, message: "unauthorized" }, 401);
-      if (state.pow) {
-        const pow = checkPow(state, url);
-        if (pow !== true) return json({ success: false, message: pow }, 400);
-      }
-      if (state.turnstileCheck || state.challenge === "turnstile") {
-        json({ success: false, message: "Turnstile token is empty" });
-        return;
-      }
-      if (state.checkedInToday) {
-        json({ success: false, message: "Already checked in today" });
-        return;
-      }
-      state.checkedInToday = true;
-      state.quota += 3000;
-      json({ success: true, message: "checkin success", data: { reward: 3000 } });
+      json({ success: true, message: "Check-in successful", data: { [state.checkinRewardField]: state.checkinQuota, checkin_date: today() } });
       return;
     }
 

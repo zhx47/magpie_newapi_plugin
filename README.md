@@ -132,7 +132,7 @@ newapi/<siteLabel>/<group>/<model>
 - 分组**不占额度行**：分组写在模型名里（`gpt-5 · acme · vip`），倍率也在那里。只有需要处理的分组才提醒一行 **Group keys**：`no key: svip`（完全没有 key）和 `refused: vip`（key 被站点拒绝）。
 - 那条提醒不带 `used`，所以 Magpie 不会给它画 0% 进度条，也不会进走势图。
 - 钱包窗口**不带 `aside`**,所以它参与 Magpie 的路由额度比较:路由页对每个 New API 账号显示的是**已用百分比**,而不是「剩余额度未知」;Smart / Weekly pace / 最少使用按这个比例排序,花得多的排到后面。代价是钱包没有重置时钟,卡片上会多一行灰色的「整窗:数据不足」,走势图里有一条平线。余额花光时站点会拒绝请求,fallback 照常换账号。
-- 签到：`/api/user/self/checkin`，旧版本回退 `/api/user/checkin`。
+- 签到：`GET/POST /api/user/checkin`。
 
 ### 签到开关与 Cloudflare
 
@@ -218,7 +218,7 @@ POST /api/token/42/key                → { key: "..." }        （GET 这条在
 
 这些实测直接修正了三个假设：
 
-1. **签到有两个布局**。新版本是 `GET/POST /api/user/self/checkin`；`v1.0.0-rc.46` 只有 `GET/POST /api/user/checkin`，新路径返回 404。插件两个都试，并记住该站点用的是哪个。
+1. **签到路径是 `/api/user/checkin`**。读取状态和提交签到都使用这个路径，与官方源码一致。奖励兼容 `data.quota_awarded` 和部分站点的 `data.reward`。
 2. **Turnstile 是站点开关，不是“记住的封锁”**。`/api/status` 里 `turnstile_check: true` 时，插件直接返回 `captcha`，不发送注定失败的 POST，也不把账号标记成永久 blocked（站点可能关掉 Turnstile）。只有真正的 Cloudflare 拦截页才会写 `checkinBlocked`。
 3. **CNY 汇率用 `usd_exchange_rate`**。之前只读了 `custom_currency_exchange_rate`（人民币站点上它是 1），余额会少算一个汇率倍数。现在按 New API 自己的规则：USD → 1、CNY → `usd_exchange_rate`、CUSTOM → 自定义汇率、TOKENS → 无货币。签到奖励同样按这个汇率换算。
 
@@ -291,7 +291,7 @@ npm run live
 - `src/hyxware.mjs`：hyxware.com 的 token 读法（多分组 token、列表缺字段）。
 - `src/agentrouter.mjs`：AgentRouter 的用户组、第一条 key 与单 token 创建逻辑。
 - `src/state.mjs`：分组表、缓存、按分组取 key。
-- `test/mock-newapi.mjs`：本地假站点，覆盖掩码 key、拒绝 reveal、Turnstile、CF 页面、签到旧路径等。
+- `test/mock-newapi.mjs`：本地假站点，覆盖掩码 key、拒绝 reveal、Turnstile、CF 页面、签到状态与奖励等。
 
 ## 安全与发布
 

@@ -537,18 +537,17 @@ export async function listUserModels(base, token, userId, group, opts = {}) {
   return [];
 }
 
-/** GET /api/user/self/checkin —— 签到开关与今天的状态。 */
-export const CHECKIN_PATHS = ["/api/user/self/checkin", "/api/user/checkin"];
-
-/** 站点回答过的签到路径，下次先问对的那个。 */
-const checkinPathKnown = new Map();
-
-function parseCheckinStatus(payload, path) {
+/** GET /api/user/checkin —— 签到开关与今天的状态。 */
+export async function getCheckinStatus(base, token, userId, opts = {}) {
+  const { payload, url } = await newapiFetch(base, "/api/user/checkin", { ...opts, token, userId, timeout: opts.timeout ?? 8000 });
+  // 200 的页面或空正文不是签到状态。
+  if (payload?.data === undefined && payload?.success === undefined) {
+    throw new ApiError("the site answered no check-in state", { url });
+  }
   const data = payload?.data ?? payload ?? {};
   const stats = data.stats ?? {};
   const records = Array.isArray(stats.records) ? stats.records : Array.isArray(data.records) ? data.records : [];
   return {
-    path,
     enabled: data.enabled === true,
     minQuota: Number(data.min_quota) || 0,
     maxQuota: Number(data.max_quota) || 0,
@@ -557,40 +556,6 @@ function parseCheckinStatus(payload, path) {
     totalQuota: Number(stats.total_quota) || 0,
     records,
   };
-}
-
-/**
- * 站点的签到状态。New API 有过两种布局：较新的
- * /api/user/self/checkin（在后台的 self 路由下），和较老的
- * /api/user/checkin——有些版本（v1.0.0-rc.46 就是）只有后者。
- * 两种都会试，记住能回答的那个。
- */
-export async function getCheckinStatus(base, token, userId, opts = {}) {
-  const known = checkinPathKnown.get(base);
-  const paths = known ? [known, ...CHECKIN_PATHS.filter((p) => p !== known)] : CHECKIN_PATHS;
-  let lastError;
-  for (const path of paths) {
-    try {
-      const { payload } = await newapiFetch(base, path, { ...opts, token, userId, timeout: opts.timeout ?? 8000 });
-      // 没有这些字段的答案说明命中了站点的别的路由（一个 200 的页面或空正文），
-      // 不是签到状态。
-      const state = parseCheckinStatus(payload, path);
-      if (payload?.data === undefined && payload?.success === undefined) {
-        lastError = lastError ?? new ApiError("the site answered no check-in state", { url: path });
-        continue;
-      }
-      checkinPathKnown.set(base, path);
-      return state;
-    } catch (e) {
-      if (e instanceof ChallengeError) throw e;
-      if (isAuthError(e)) throw e;
-      const status = /** @type {ApiError} */ (e)?.status;
-      // 404/405：不是这种布局。其他状态码就是站点在说话了。
-      if (status !== 404 && status !== 405) throw e;
-      lastError = e;
-    }
-  }
-  throw lastError ?? new ApiError(t("the site has no check-in endpoint"), { status: 404 });
 }
 
 /**
@@ -617,46 +582,28 @@ export async function getPowChallenge(base, token, userId, opts = {}) {
 }
 
 /**
- * 按下签到。`path` 是读状态时找到的布局；没有就两种都试，新的在前。
- * 某个路径回 404/405 不算拒绝：站点用的是另一种布局。
- *
+ * POST /api/user/checkin —— 按下签到。
  * `pow` 是 `{ challengeId, nonce }`：加了 PoW 门槛的站点要这两个查询参数。
  */
 export async function postCheckin(base, token, userId, opts = {}) {
-  const known = opts.path ?? checkinPathKnown.get(base);
-  const paths = known ? [known, ...CHECKIN_PATHS.filter((p) => p !== known)] : CHECKIN_PATHS;
   const pow = opts.pow ?? null;
   const query = pow ? { pow_challenge: pow.challengeId, pow_nonce: pow.nonce } : undefined;
-  let lastError;
-  for (const path of paths) {
-    try {
-      const { payload } = await newapiFetch(base, path, { ...opts, token, userId, method: "POST", query });
-      const r = checkinResult(payload);
-      // 旧接口用 {data:{reward}} 回答，或者只给一句 message。
-      if (!r.success && payload?.data?.reward !== undefined) {
-        return { success: true, message: r.message, data: { quota_awarded: Number(payload.data.reward) || 0, checkin_date: String(payload.data.checkin_date ?? "") } };
-      }
-      checkinPathKnown.set(base, path);
-      return r;
-    } catch (e) {
-      if (e instanceof ChallengeError) throw e;
-      if (isAuthError(e)) throw e;
-      const status = /** @type {ApiError} */ (e)?.status;
-      // 200 但 success:false，是站点在回答「今天已经签过」「签到没开」
-      // 这类话，不是故障：如实回给调用方。
-      if (status === 200) {
-        return { success: false, message: String(e?.message ?? "") };
-      }
-      // 400/422 是站点在说「这次签到不行」（PoW 不对、参数缺了），
-      // 不是网络故障：如实回给调用方，别再试下一种布局。
-      if (status === 400 || status === 422) {
-        return { success: false, message: String(e?.message ?? "") };
-      }
-      if (status !== 404 && status !== 405) throw e;
-      lastError = e;
+  try {
+    const { payload } = await newapiFetch(base, "/api/user/checkin", { ...opts, token, userId, method: "POST", query });
+    const r = checkinResult(payload);
+    // 有些站点只给 {data:{reward}}，没有 success 标记。
+    if (!r.success && payload?.data?.reward !== undefined) {
+      return { success: true, message: r.message, data: { quota_awarded: Number(payload.data.reward) || 0, checkin_date: String(payload.data.checkin_date ?? "") } };
     }
+    return r;
+  } catch (e) {
+    if (e instanceof ChallengeError || isAuthError(e)) throw e;
+    // 业务拒绝（已签、没开启、PoW 不对、参数缺了）如实交给调用方。
+    if (e?.status === 200 || e?.status === 400 || e?.status === 422) {
+      return { success: false, message: String(e?.message ?? "") };
+    }
+    throw e;
   }
-  throw lastError ?? new ApiError(t("the site has no check-in endpoint"), { status: 404 });
 }
 
 function checkinResult(payload) {

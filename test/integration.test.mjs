@@ -8,6 +8,7 @@ import { buildModels, discover } from "../src/models.mjs";
 import { makeFetch } from "../src/fetch.mjs";
 import { buildUsage } from "../src/usage.mjs";
 import { pressCheckin } from "../src/checkin.mjs";
+import { getCheckinStatus, postCheckin } from "../src/api.mjs";
 import { signIn, validateAccessToken } from "../src/signin.mjs";
 import { groupsOf, knownAccounts } from "../src/state.mjs";
 import { syncAccount } from "../src/sync.mjs";
@@ -390,6 +391,11 @@ test("check-in claims once and reports the credit", async () => {
     assert.equal(result.credit, 0.01); // 5,000 quota / 500,000 per dollar
     assert.match(result.message, /\+\$0\.0100/);
     assert.equal(site.state.checkedIn.length, 1);
+    const requests = site.state.requests.filter((r) => r.path.endsWith("/checkin"));
+    assert.deepEqual(requests.map((r) => `${r.method} ${r.path}`), [
+      "GET /api/user/checkin",
+      "POST /api/user/checkin",
+    ]);
   } finally {
     await site.close();
   }
@@ -402,8 +408,27 @@ test("check-in already done reads as done", async () => {
     const result = await pressCheckin(md);
     assert.equal(result.outcome, "done");
     assert.equal(result.credit, 0.01);
+    const requests = site.state.requests.filter((r) => r.path.endsWith("/checkin"));
+    assert.deepEqual(requests.map((r) => `${r.method} ${r.path}`), ["GET /api/user/checkin"]);
   } finally {
     await site.close();
+  }
+});
+
+test("a missing check-in endpoint returns its error after one request", async () => {
+  for (const status of [404, 405]) {
+    for (const [method, request] of [["GET", getCheckinStatus], ["POST", postCheckin]]) {
+      const requests = [];
+      const fetchImpl = async (url, options) => {
+        requests.push(`${options.method} ${new URL(url).pathname}`);
+        return new Response(JSON.stringify({ success: false, message: "not found" }), {
+          status,
+          headers: { "content-type": "application/json" },
+        });
+      };
+      await assert.rejects(request("https://checkin.example", ACCESS_TOKEN, "", { fetchImpl }), { status });
+      assert.deepEqual(requests, [`${method} /api/user/checkin`]);
+    }
   }
 });
 
@@ -521,17 +546,17 @@ test("keys never appear in a sign-in result", async () => {
 
 // ---- 真实站点（v1.0.0-rc.46）呈现的形状 --------------------------------
 
-test("a legacy-only site is read and pressed on /api/user/checkin", async () => {
-  const site = await startNewAPI({ legacyCheckinOnly: true, checkedInToday: false });
+test("a site returning data.reward reports the credit on /api/user/checkin", async () => {
+  const site = await startNewAPI({ checkinRewardField: "reward", checkinQuota: 3000, checkedInToday: false });
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     const result = await pressCheckin(md);
     assert.equal(result.outcome, "claimed");
-    // 奖励用的是旧形状（data.reward = 3000）。
+    // 兼容 data.reward = 3000 的奖励形状。
     assert.equal(result.credit, 0.006);
     const posts = site.state.requests.filter((r) => r.method === "POST" && r.path.includes("checkin"));
     assert.deepEqual(posts.map((r) => r.path), ["/api/user/checkin"]);
-    // 下一次读取看到已完成，仍然走老路径。
+    // 下一次读取看到已完成。
     const again = await pressCheckin(md);
     assert.equal(again.outcome, "done");
   } finally {
@@ -539,8 +564,8 @@ test("a legacy-only site is read and pressed on /api/user/checkin", async () => 
   }
 });
 
-test("a legacy-only site with today's check-in is done, not a 404", async () => {
-  const site = await startNewAPI({ legacyCheckinOnly: true, checkedInToday: true });
+test("a site with today's check-in reports its recorded credit without posting", async () => {
+  const site = await startNewAPI({ checkedInToday: true });
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     const result = await pressCheckin(md);
@@ -571,7 +596,7 @@ test("the usage card of a CNY site reads in yuan", async () => {
 });
 
 test("a CNY check-in credit is in yuan too", async () => {
-  const site = await startNewAPI({ legacyCheckinOnly: true, usdExchangeRate: 7.3, quotaDisplayType: "CNY" });
+  const site = await startNewAPI({ checkinRewardField: "reward", checkinQuota: 3000, usdExchangeRate: 7.3, quotaDisplayType: "CNY" });
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     const result = await pressCheckin(md);
@@ -606,7 +631,7 @@ test("a USD site ignores the CNY rate", () => {
 });
 
 test("a Turnstile site is a captcha from its status, before any press", async () => {
-  const site = await startNewAPI({ turnstileCheck: true, legacyCheckinOnly: true });
+  const site = await startNewAPI({ turnstileCheck: true });
   try {
     const auth = authOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     // 状态里 turnstile_check: true，所以整个签到请求都跳过。

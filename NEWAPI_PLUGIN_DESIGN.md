@@ -17,7 +17,7 @@
    - 取不到（被审计/安全验证拦截、旧版本没有接口）时，登录时用 `group=sk-...` 的提示手动回填；
    - 可选“自动为该分组创建 token”，但 NewAPI 的 `AddToken` **不返回 key**，创建后仍需 reveal，因此手动回填必须保留。
 6. **余额**：`/api/status` 拿 `quota_per_unit`、币种显示方式；`/api/user/self` 拿 `quota`、`used_quota`、`request_count`。默认 `500000 quota = $1`。
-7. **签到**：新版本 `GET/POST /api/user/self/checkin`，旧版本 fallback `POST /api/user/checkin`；站点开启 Turnstile 时直接返回 `captcha`，绝不尝试破解。
+7. **签到**：`GET/POST /api/user/checkin`；站点开启 Turnstile 时直接返回 `captcha`，绝不尝试破解。
 8. **必须接受的两个限制**：
    - Magpie 插件的 `auth.provider` 是静态的，不能“每次登录动态新增一个供应商”。所以采用“一个 `newapi` 供应商 + 每站点一个账号”，而不是“每站点一个供应商”。（替代方案见 §3.2。）
    - 手动回填的 key 在重新登录时会被新账号覆盖；需要一个插件侧的小状态文件做合并（§3.5.6），否则每次重登都要把所有 key 再贴一遍。
@@ -141,23 +141,19 @@ Octopus 的做法：
 
 **掩码规则**（`model/token.go`）：`len<=4` 全 `*`；`len<=8` 前 2 + `****` + 后 2；否则前 4 + `**********` + 后 4。所以“分组 key 可能是加密的”在实际上就是**列表接口返回掩码**。
 
-#### 2.3.4 签到（实站验证：两种布局）
+#### 2.3.4 签到
 
 | 接口 | 鉴权 | 返回/用途 |
 | --- | --- | --- |
-| `GET /api/user/self/checkin?month=YYYY-MM` | User | `data.enabled`、`data.min_quota`、`data.max_quota`、`data.stats.checked_in_today`、`data.stats.records`、`total_checkins`、`total_quota`、`checkin_count`。**新版本有，`v1.0.0-rc.46` 没有（404）。** |
-| `POST /api/user/self/checkin` | User + `wallet:edit`（部分版本）+ Turnstile（若站点开启） | 成功：`{success:true,message:"Check-in successful",data:{quota_awarded,checkin_date}}`。**同上，旧版本 404。** |
-| `GET /api/user/checkin` | User | 旧布局的状态：`data.enabled`、`data.stats.checked_in_today`、`data.stats.records`、`data.stats.checkin_count`。**`v1.0.0-rc.46` 只有这个。** |
-| `POST /api/user/checkin` | User + Turnstile（若站点开启） | 旧布局的签到：成功 `data.reward`；Turnstile 开启时 `{success:false,message:"Turnstile token is empty"}`。 |
+| `GET /api/user/checkin?month=YYYY-MM` | User | `data.enabled`、`data.min_quota`、`data.max_quota`、`data.stats.checked_in_today`、`data.stats.records`、`total_checkins`、`total_quota`、`checkin_count`。 |
+| `POST /api/user/checkin` | User + Turnstile（若站点开启） | 成功：`{success:true,message:"Check-in successful",data:{quota_awarded,checkin_date}}`；部分站点使用 `data.reward`。Turnstile 开启时，未带验证令牌返回 `{success:false,message:"Turnstile token is empty"}`。 |
 
 **实测（一个 `v1.0.0-rc.46` 站点）**：
 
-- `GET /api/user/self/checkin` → **404** `Invalid URL`；
 - `GET /api/user/checkin` → **200**，`checked_in_today: true`，`records[0].quota_awarded` 有值；
-- `POST /api/user/self/checkin` → **404**；
 - `POST /api/user/checkin` → **200** `{success:false, message:"Turnstile token is empty"}`。
 
-所以插件必须**两个布局都支持**，并且把 `turnstile_check` 当作站点开关：开启时直接 `captcha`，不发注定失败的 POST。
+插件统一使用 `GET/POST /api/user/checkin`，并且把 `turnstile_check` 当作站点开关：开启时直接 `captcha`，不发注定失败的 POST。
 
 **错误信封**：NewAPI 的 `common.ApiError` 默认 **HTTP 200 + `{success:false, message}`**（不是 4xx）。所以不能只看 HTTP 状态码，必须解析 `success`/`message`。401/403 才是 HTTP 状态错误。
 
@@ -606,7 +602,7 @@ async function markBlocked(client, auth, md, kind) {
 #### 3.8.2 签到流程
 
 - `convert(q)`：货币显示时 `q / quota_per_unit`，否则 raw quota；`credit` 是数字，消息里带单位。
-- 旧版本 fallback：`GET /api/user/self/checkin` 404 → `POST /api/user/checkin`；成功字段可能是 `data.reward`。
+- 读取状态和提交签到统一使用 `/api/user/checkin`；成功字段兼容 `data.quota_awarded` 和 `data.reward`。
 - 站点签到日按**服务器本地时间**，Magpie 按北京日调度。v1 不返回 `until`（无法可靠知道站点时区），依赖 Magpie 的“中午前 done 视为 provisional，30 分钟后再问”的逻辑。文档里说明这个偏差。
 - 签到失败不会重置账号/额度；Magpie 会在 30 分钟后重试。
 
@@ -1110,11 +1106,11 @@ async function readUsage(getAuth) {
 
 见 §3.8。补充：
 
-- `GET /api/user/self/checkin` 在没有 key 时也能用（只要有 access token）。
+- `GET /api/user/checkin` 在没有 key 时也能用（只要有 access token）。
 - `POST` 的错误是 HTTP 200 + `success:false`，所以 `postCheckin` 要返回 `{success,message,data}`，不要只看 `res.ok`。
 - Turnstile 开启时直接 `captcha`，不要 POST。
 - Cloudflare 质询/QTurnstile 检测到后，把 `metadata.checkinBlocked` 写回账号，下次直接短路。
-- 旧版本 404 → `POST /api/user/checkin`；解析 `data.reward` 或 `message`。
+- 接口返回 404/405 时如实报错；不尝试其他签到路径。
 - `checkin=off` 时直接 `inactive`，不发任何请求。
 
 ---
@@ -1165,10 +1161,10 @@ agent → Magpie 网关 → 翻译成模型的协议
 
 ```
 usage:  GET /api/status（缓存）+ /api/user/self → 窗口
-checkin: GET /api/user/self/checkin → 已签？done
+checkin: GET /api/user/checkin → 已签？done
          → 未开启？inactive
          → Turnstile？captcha
-         → POST /api/user/self/checkin → claimed/failed
+         → POST /api/user/checkin → claimed/failed
 ```
 
 ---
@@ -1183,7 +1179,7 @@ checkin: GET /api/user/self/checkin → 已签？done
 | Token 列表 | `/api/token/?p=0&page_size=100` | `?page=1&size=100` 等 | 同时接受 `p`/`page`/`size`/`page_size`；解析 `data.items` 或 `data` 数组。 |
 | 完整 key | `batch/keys` / `:id/key` | 无 | 失败 → 手动回填。 |
 | 创建 token | `POST /api/token/` | 同 | 返回不含 key；创建后 list + reveal；reveal 失败 → 手动。 |
-| 签到 | `/api/user/self/checkin` | `/api/user/checkin` | 两个都试，记住该站点用的布局；都 404 → inactive/failed。 |
+| 签到 | `/api/user/checkin` | 同 | GET 读状态、POST 签到；404/405 如实报错。 |
 | 签到开关 | `/api/status.checkin_enabled` | 无字段 | 以 GET checkin 的 `data.enabled` 为准；`checkin=off` 时不请求。 |
 | 签到质询 | Turnstile / CF | 无 | 检测到 → `captcha` + 标记 `checkinBlocked`；不绕过。 |
 | 余额单位 | `/api/status.quota_per_unit` | 无 | 默认 500000（与 Magpie/Octopus 一致）。 |
@@ -1256,7 +1252,7 @@ checkin: GET /api/user/self/checkin → 已签？done
 - `/api/token/`：default 的 key 可 reveal，vip 的 key 掩码不可 reveal，svip 无 token → 覆盖三种情况。
 - `/v1/models`：按 key 返回对应分组的模型。
 - `/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1beta/models/...`：回显收到的 `model` 和认证头，断言插件还原正确。
-- `/api/user/self/checkin`：GET/POST 各分支；`turnstile_check=true` 的站点；返回 403 + `Server: cloudflare` 的站点；返回 HTML 质询页的站点。
+- `/api/user/checkin`：GET/POST 各分支；404/405 不尝试其他路径；`turnstile_check=true` 的站点；返回 403 + `Server: cloudflare` 的站点；返回 HTML 质询页的站点。
 
 ### 8.3 Magpie 沙箱联调
 
@@ -1312,7 +1308,7 @@ m accounts checkin
 ### P3：余额与签到（已完成）
 
 - `usage`：quota 换算、货币、已用/请求数、分组、缺 key。
-- `checkin`：status/POST、旧路径 fallback、Turnstile、结果映射。
+- `checkin`：GET 状态、POST 签到、404/405 不尝试其他路径、Turnstile、结果映射。
 - 验收：`magpie quota`、`magpie accounts checkin`、Usage 卡片正确。
 
 ### P4：测试与文档（已完成）
@@ -1460,7 +1456,7 @@ node -e "import('./index.mjs').then(m => console.log(Object.keys(m.default)))"
 - 手填的 key 与站点给的 key 存在同一张 `groups` 表里，重登不丢；
 - 坏 key 只影响该分组，`X-Magpie-Sign-In: kept`，其余分组照常；
 - 余额（`quota_per_unit`/货币/token 显示）与用量文本窗口；
-- 签到：`claimed`/`done`/`inactive`/`captcha`/`failed`、旧路径 fallback；
+- 签到：`claimed`/`done`/`inactive`/`captcha`/`failed`、404/405 错误；
 - 签到开关（登录时 `Auto`/`Off`）、CF/Turnstile 自动检测与 `checkinBlocked` 标记、不绕过验证；
 - access token 与分组 key 都不会出现在错误消息、模型名或用例输出里。
 
@@ -1488,7 +1484,7 @@ node -e "import('./index.mjs').then(m => console.log(Object.keys(m.default)))"
 
 由此修正的三个假设（已合入代码和测试）：
 
-1. 签到有**两种布局**，`v1.0.0-rc.46` 只有 `/api/user/checkin`；插件两个都试并记住。
+1. 签到统一使用 `GET/POST /api/user/checkin`，与官方源码一致；奖励兼容 `data.quota_awarded` 和 `data.reward`。
 2. **Turnstile 是站点开关**：`turnstile_check: true` 时直接 `captcha`，不发 POST、不永久标记；只有 Cloudflare 拦截页才写 `checkinBlocked`。
 3. **CNY 汇率是 `usd_exchange_rate`**：之前误用 `custom_currency_exchange_rate`（人民币站点上它是 1），余额会少算一个汇率倍数；签到奖励同样受影响。
 
@@ -1521,7 +1517,7 @@ m accounts checkin
 2. `magpie quota` 的余额与站点网页一致（注意 `display_in_currency`、`quota_display_type`、`usd_exchange_rate`）。
 3. 把某个分组的 key 删掉后重新登录，`Group keys` 一行的提示与回填流程符合预期。
 4. 在开启 Turnstile 的站点上，`magpie accounts checkin` 显示 captcha，且不会发出注定失败的 POST。
-5. 只有 `/api/user/checkin` 的老布局站点（如 `v1.0.0-rc.46`）签到显示 `done`/`claimed`，而不是 404。
+5. 签到通过 `/api/user/checkin` 显示 `done`/`claimed`；404/405 如实报错，不尝试其他路径。
 
 ## 15. 特化站点（按 host 分派）
 

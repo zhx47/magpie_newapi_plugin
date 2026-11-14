@@ -107,7 +107,7 @@ if (process.env.NEWAPI_PRESS_CHECKIN === "1") {
     "checkin     :",
     s.enabled ? (s.checkedInToday ? "done" : "ready") : "not enabled",
     "|",
-    `${s.path} · site turnstile=${md.status.turnstile} · ${s.records[0]?.checkin_date ?? "no record"}`,
+    `site turnstile=${md.status.turnstile} · ${s.records[0]?.checkin_date ?? "no record"}`,
   );
 }
 

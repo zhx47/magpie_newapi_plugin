@@ -159,7 +159,7 @@ export async function pressCheckin(md, opts = {}) {
 
   let result;
   try {
-    result = await withTransportRetry(() => postCheckin(base, token, userId, { ...opts, path: state?.path }));
+    result = await withTransportRetry(() => postCheckin(base, token, userId, opts));
   } catch (e) {
     if (e instanceof ChallengeError) return challengeResult(e.code);
     const kind = challengeKind(e);
@@ -175,8 +175,7 @@ export async function pressCheckin(md, opts = {}) {
  * 不读状态是有意的：这个站点的状态接口和 /api/status 都挂着 Turnstile，
  * 读到的只会是「该去 App 里签到」，而带访问令牌的 PoW 签到本身是通的。
  *
- * 提交的路径交给通用的那条顺序（新的在前，404 再试旧的）：这个站点的
- * 两种布局都见过。第一次提交可能因为题过期或被用过而失败——题是一次性
+ * 提交到 /api/user/checkin。第一次提交可能因为题过期或被用过而失败——题是一次性
  * 的，而算题、等请求都可能把时间花掉。被站点说 PoW 不对就重新要一道题
  * 再试一次，绝不重放旧题；第二次还不行就如实报告，不会一直要题。
  *
@@ -185,7 +184,6 @@ export async function pressCheckin(md, opts = {}) {
 async function pressRunAnyTime(base, token, userId, info, opts) {
   try {
     const pow = await powFor(base, token, userId, opts);
-    // 路径交给通用顺序：这个站点的两种布局都见过。
     let result = await withTransportRetry(() => postCheckin(base, token, userId, { ...opts, ...(pow ? { pow } : {}) }));
     if (pow && powRefused(result)) {
       const again = await powFor(base, token, userId, opts);
