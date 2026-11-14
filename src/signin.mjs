@@ -13,9 +13,7 @@
 // 模型从 /v1/models 拿。只有访问令牌本身被拒才算失败。
 
 import {
-  createToken,
   getStatus,
-  getUserGroups,
   getUserSelf,
   getPricing,
   isAuthError,
@@ -32,7 +30,7 @@ import {
 } from "./util.mjs";
 import { TtlCache, cacheKey, groupsOf, knownAccounts, savedAccount } from "./state.mjs";
 import { checkKey, createKey } from "./sync.mjs";
-import { groupsFromTokens, readTokenList } from "./sites.mjs";
+import { accountGroups, groupsFromTokens, readSiteGroups, readTokenList } from "./sites.mjs";
 import { createdIn, forgetLogin, loginKey, markAsked, wasAsked } from "./session.mjs";
 import { t } from "./i18n.mjs";
 
@@ -104,9 +102,9 @@ async function surveyOnce(inputs, fetchImpl, specialHosts) {
   }
 
   const [groups, pricing, tokens] = await Promise.all([
-    getUserGroups(base, token, userId, { fetchImpl }).catch(() => ({})),
+    readSiteGroups({ base, token, userId, self, fetchImpl, specialHosts }).catch(() => ({})),
     getPricing(base, token, userId, { fetchImpl }).catch(() => null),
-    readTokenList({ base, token, userId, fetchImpl, specialHosts }).catch(() => []),
+    readTokenList({ base, token, userId, self, fetchImpl, specialHosts }).catch(() => []),
   ]);
 
   const byGroup = tokensByGroup(tokens, self.group);
@@ -170,7 +168,7 @@ function survey(inputs, fetchImpl, specialHosts) {
  * 这次登录到目前为止拿到的 key，一张「分组 → key」的表：
  * 站点给的、创建步骤建的、用户贴的，以及——选中已有账号时——它本来持有的。
  */
-export function keysSoFar(found, inputs, picked) {
+export function keysSoFar(found, inputs, picked, { specialHosts } = {}) {
   const out = { ...found.fromTokens };
 
   const fromPick = {};
@@ -193,7 +191,9 @@ export function keysSoFar(found, inputs, picked) {
       if (key) out[group] = key;
     }
   }
-  return out;
+  const entries = Object.fromEntries(Object.entries(out).map(([group, key]) => [group, { key }]));
+  const effective = accountGroups(found.base, entries, { siteGroups: found.groups, tokens: found.tokens }, specialHosts);
+  return Object.fromEntries(Object.entries(effective).filter(([, g]) => g.key).map(([group, g]) => [group, pasted[group] || g.key]));
 }
 
 /** 站点提供、还缺 key 的分组，按提问顺序。 */
@@ -242,7 +242,7 @@ export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts 
   }
 
   const picked = knownAccounts(directory).find((a) => a.key === inputs?.pick);
-  const keys = keysSoFar(found, inputs, picked);
+  const keys = keysSoFar(found, inputs, picked, { specialHosts });
   let pending = pendingGroupsOf(found, keys);
   const autoCreate = inputs?.autoCreate;
 
@@ -395,14 +395,15 @@ export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } =
   const accountId = `${label} (${self.username || self.id || userId || "user"})`;
   const picked = knownAccounts(directory).find((a) => a.key === inputs?.pick) ?? savedAccount(directory, base, token);
 
-  const keys = keysSoFar(found, inputs, picked);
+  const keys = keysSoFar(found, inputs, picked, { specialHosts });
+  const had = accountGroups(base, picked ? groupsOf(picked.metadata) : {}, { siteGroups: groups }, specialHosts);
 
   // 站点认识的分组，加上选中的账号有、但这一轮没看到的
   // （站点的某个接口可能关着）。
   const known = new Set([
     ...Object.keys(groups ?? {}),
     ...Object.keys(keys),
-    ...Object.keys(picked ? groupsOf(picked.metadata) : {}),
+    ...Object.keys(had),
   ]);
   const siteGroups = [...known];
 
@@ -430,7 +431,6 @@ export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } =
   // 账号就一张表：站点提供的每个分组，带倍率、key，
   // 以及（如果有）key 的问题。
   const groupsMap = {};
-  const had = picked ? groupsOf(picked.metadata) : {};
   for (const name of sortGroups([...siteGroups, ...Object.keys(keys)])) {
     const info = groups?.[name] ?? {};
     const entry = {};

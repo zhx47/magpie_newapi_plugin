@@ -4,19 +4,21 @@
 // 各自的文件，通用代码只在本文件分派一次：
 //
 //   hyxware.com  token 可以同时勾多个分组，列表接口不给分组和额度（见 hyxware.mjs）
+//   AgentRouter  token 无分组意义，只有用户组和第一条可用 key（见 agentrouter.mjs）
 //
 // 名单之外的站点一律走原版 New API 的路径，行为与没有本文件时完全一致：
 // 分组表以站点为准，token 列表一个 token 一条。新站点要特化就再加一个
 // 文件、在这里挂一行，不去动通用代码。
 
-import { listTokens } from "./api.mjs";
+import { getUserGroups, listTokens } from "./api.mjs";
 import { HOSTS as HYXWARE_HOSTS, groupsServed, readTokens as readHyxwareTokens } from "./hyxware.mjs";
+import * as agentrouter from "./agentrouter.mjs";
 
 /** hyxware.com 的实现。 */
 const HYXWARE = { hosts: HYXWARE_HOSTS, readTokens: readHyxwareTokens, groupsServed };
 
 /** 特化站点的表。 */
-const SITES = [HYXWARE];
+const SITES = [HYXWARE, { hosts: agentrouter.HOSTS, ...agentrouter }];
 
 /** 地址的主机名（小写）；读不出来就是空串。 */
 function hostnameOf(base) {
@@ -46,10 +48,22 @@ export function siteFor(base, hosts) {
  * 通用站点：`GET /api/token/` 一页页读，一个 token 一条。
  * 特化站点：它自己决定怎么读（hyxware 按 token 服务的每个分组各出一条）。
  */
-export async function readTokenList({ base, token, userId = "", fetchImpl, specialHosts, budgetMs } = {}) {
+export async function readTokenList({ base, token, userId = "", self, fetchImpl, specialHosts, budgetMs } = {}) {
   const site = siteFor(base, specialHosts);
-  if (site) return site.readTokens({ base, token, userId, fetchImpl, budgetMs });
+  if (site) return site.readTokens({ base, token, userId, self, fetchImpl, budgetMs });
   return listTokens(base, token, userId, { fetchImpl });
+}
+
+/** 分组默认读 New API 的可选分组表，特化站点可改为用户组。 */
+export async function readSiteGroups({ base, token, userId = "", self, fetchImpl, specialHosts } = {}) {
+  const site = siteFor(base, specialHosts);
+  if (site?.readGroups) return site.readGroups({ base, token, userId, self, fetchImpl });
+  return getUserGroups(base, token, userId, { fetchImpl });
+}
+
+/** 特化站点可把已保存的账号分组收敛为实际生效的分组。 */
+export function accountGroups(base, groups, context, specialHosts) {
+  return siteFor(base, specialHosts)?.accountGroups?.(groups, context) ?? groups;
 }
 
 /**

@@ -17,13 +17,12 @@
 import {
   ChallengeError,
   createToken,
-  getUserGroups,
   isAuthError,
   listModelsForKey,
   revealTokenKeys,
   tokenUsable,
 } from "./api.mjs";
-import { groupsFromTokens, readTokenList, siteFor } from "./sites.mjs";
+import { accountGroups, groupsFromTokens, readSiteGroups, readTokenList, siteFor } from "./sites.mjs";
 import { caches, cacheKey, groupsOf, sortGroups } from "./state.mjs";
 import { cleanLabel, isMaskedKey, normalizeApiKey } from "./util.mjs";
 import { t } from "./i18n.mjs";
@@ -68,9 +67,9 @@ export async function checkKey(base, group, key, { fetchImpl } = {}) {
 }
 
 /** 站点当前的分组，问不到就返回 null。 */
-export async function readGroups({ base, token, userId, fetchImpl }) {
+export async function readGroups({ base, token, userId, fetchImpl, specialHosts }) {
   try {
-    const groups = await getUserGroups(base, token, userId, { fetchImpl });
+    const groups = await readSiteGroups({ base, token, userId, fetchImpl, specialHosts });
     return Object.keys(groups).length ? groups : null;
   } catch (e) {
     if (e instanceof ChallengeError || isAuthError(e)) throw e;
@@ -127,6 +126,15 @@ export async function createKey({ base, token, userId, label, group, tokens, fet
   const stamp = Date.now().toString(36).slice(-5);
   const safe = String(group).replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 20);
   const name = `magpie-${cleanLabel(label, "site")}-${safe}-${stamp}`.slice(0, 50);
+
+  const site = siteFor(base, specialHosts);
+  if (site?.createKey) {
+    try {
+      return await site.createKey({ base, token, userId, group, name, fetchImpl });
+    } catch {
+      return undefined;
+    }
+  }
 
   try {
     await createToken(base, token, userId, group, name, { fetchImpl });
@@ -185,7 +193,7 @@ export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Dat
   // 站点自己的分组表：名字、倍率、描述。
   let siteGroups = null;
   try {
-    siteGroups = await inTime(readGroups({ base, token, userId, fetchImpl }));
+    siteGroups = await inTime(readGroups({ base, token, userId, fetchImpl, specialHosts }));
     if (!siteGroups) notes.push(t("the site's groups could not be read"));
   } catch (e) {
     notes.push(`读不到站点的分组：${String(e?.message ?? e).slice(0, 100)}`);
@@ -202,7 +210,7 @@ export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Dat
   // 站点给了分组表就以它为准；读不到就**从账号现有的表出发**。
   // 从空表出发会把整张表（包括手填的 key）一起清掉——很多站点把
   // /api/user/self/groups 藏在权限后面，那个接口一 403，账号就空了。
-  const next = {};
+  let next = {};
   if (siteGroups) {
     for (const [name, info] of Object.entries(siteGroups)) {
       next[name] = carried(info, before[name]);
@@ -223,7 +231,8 @@ export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Dat
     }
   }
 
-  const siteNames = [...new Set([...Object.keys(siteGroups ?? {}), ...extraGroups, ...Object.keys(before)])];
+  next = accountGroups(base, next, { siteGroups, tokens }, specialHosts);
+  const siteNames = Object.keys(next);
 
   // 没有 key 的分组：先看站点已有的 token，允许创建时再建新的。
   let needKeys = sortGroups(siteNames.filter((g) => !next[g]?.key && !next[g]?.tried && next[g]?.problem !== "gone"));
