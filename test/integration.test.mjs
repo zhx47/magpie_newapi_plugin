@@ -8,7 +8,7 @@ import { buildModels, discover } from "../src/models.mjs";
 import { makeFetch } from "../src/fetch.mjs";
 import { buildUsage } from "../src/usage.mjs";
 import { pressCheckin } from "../src/checkin.mjs";
-import { getCheckinStatus, postCheckin } from "../src/api.mjs";
+import { getCheckinStatus, getUserGroups, postCheckin } from "../src/api.mjs";
 import { signIn, validateAccessToken } from "../src/signin.mjs";
 import { groupsOf, knownAccounts } from "../src/state.mjs";
 import { syncAccount } from "../src/sync.mjs";
@@ -855,6 +855,22 @@ function refuseGroups(fetchImpl) {
     return fetchImpl(url, init);
   };
 }
+
+test("unavailable group endpoints stop after the supported fallback", async () => {
+  for (const status of [404, 200]) {
+    const requests = [];
+    const fetchImpl = async (url) => {
+      requests.push(new URL(url).pathname);
+      const payload = status === 404 ? { success: false, message: "not found" } : { success: true, data: {} };
+      return new Response(JSON.stringify(payload), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    assert.deepEqual(await getUserGroups("https://groups.example", ACCESS_TOKEN, "", { fetchImpl }), {});
+    assert.deepEqual(requests, ["/api/user/self/groups", "/api/user/groups"]);
+  }
+});
 
 test("a site that refuses its groups endpoint keeps the account's own table", async () => {
   // 站点拒绝 /groups（很多站点把它藏在权限后面）：分组表不能因此被清空，

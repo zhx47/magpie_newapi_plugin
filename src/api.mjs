@@ -260,12 +260,11 @@ function parseGroupPayload(payload) {
 }
 
 /**
- * GET /api/user/self/groups，老路径作为后备：
- * /api/user/groups 与 /api/user_group_map（AnyRouter 之类的分支）。
+ * GET /api/user/self/groups，/api/user/groups 作为后备。
  * 404 或空答案就换下一个路径。
  */
 export async function getUserGroups(base, token, userId, opts = {}) {
-  const paths = ["/api/user/self/groups", "/api/user/groups", "/api/user_group_map"];
+  const paths = ["/api/user/self/groups", "/api/user/groups"];
   let lastError;
   for (const path of paths) {
     try {

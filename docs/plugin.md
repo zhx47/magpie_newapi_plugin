@@ -328,7 +328,7 @@ nonce 是 8 位十六进制字符串，按 ASCII 字符拼接；难度按比特�
 | `GET /api/status` | 显示配置、版本、签到和 Turnstile 开关 |
 | `GET /api/user/self` | 用户身份、用户组、钱包 |
 | `GET /api/user/self/groups` | 通用可选分组读取 |
-| `GET /api/user/groups`、`GET /api/user_group_map` | 部分站点的分组后备路径 |
+| `GET /api/user/groups` | 分组读取的后备路径 |
 | `GET /api/pricing` | 模型端点、倍率和价格原始信息 |
 | `GET /api/token/` | token 列表；每页 100 条，最多 10 页 |
 | `POST /api/token/batch/keys`、`POST/GET /api/token/:id/key` | 完整 key 读取 |
