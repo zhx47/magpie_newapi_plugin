@@ -21,7 +21,7 @@ import { TtlCache, cacheKey, groupsOf, knownAccounts, savedAccount } from "./sta
 import { checkKey, createKey } from "./sync.mjs";
 import { accountGroups, groupsFromTokens, readSiteGroups, readTokenList } from "./sites.mjs";
 import { createdIn, forgetLogin, loginKey, markAsked, wasAsked } from "./session.mjs";
-import { languageOf, t, words } from "./i18n.mjs";
+import { bindLanguage, errorText, t, withLanguage, words } from "./i18n.mjs";
 
 const PROVIDER = "newapi";
 
@@ -79,7 +79,7 @@ async function surveyOnce(inputs, fetchImpl, specialHosts) {
         failed: userId
           ? "The site refused the access token ({why}). Check the token, and the user id."
           : "The site refused the access token ({why}). Older New API needs your user id — fill the User id field.",
-        vars: { why: describe(e) },
+        reason: e,
       };
     }
     // 暂时无法读取用户信息时保留输入；若完全无法连接且没有 key，最终登录会失败。
@@ -182,8 +182,11 @@ function pendingGroupsOf(found, keys) {
 }
 
 /** 按当前答案生成下一问；缺少的分组 key 逐组询问，全部完成后返回 null。 */
-export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts } = {}) {
-  languageOf(directory);
+export function nextQuestion(inputs, options = {}) {
+  return withLanguage(options.directory, () => questionFor(inputs, options));
+}
+
+async function questionFor(inputs, { directory, fetchImpl, specialHosts } = {}) {
   // 选择已有账号可复用其地址、令牌、用户 ID 和站点标识。
   inputs = resolvePick(inputs, directory);
   if (!inputs?.baseURL && inputs?.pick === undefined) {
@@ -214,7 +217,7 @@ export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts 
   const found = await survey(inputs, fetchImpl, specialHosts);
   if (found.failed) {
     // 凭据校验失败时重新询问访问令牌。
-    const failure = words("message", found.failed, found.vars);
+    const failure = words("message", found.failed, found.reason ? (lang) => ({ why: describe(found.reason, lang) }) : undefined);
     const title = words("message", "Access token");
     return {
       ...prompt("accessToken"),
@@ -333,7 +336,10 @@ const FIRST_PROMPTS = {
 
 function prompt(key) {
   const p = FIRST_PROMPTS[key];
-  return { ...p, ...words("message", p.message), placeholder: t(p.placeholder) };
+  return {
+    ...p, ...words("message", p.message), placeholder: t(p.placeholder),
+    ...(p.validate ? { validate: bindLanguage(p.validate) } : {}),
+  };
 }
 
 /** 本次问答中分组 key 的输入键，不作为账号字段保存。 */
@@ -360,11 +366,14 @@ export function resolvePick(inputs, directory) {
 }
 
 /** 完成凭据校验并生成账号；directory 是 Magpie 的配置目录。 */
-export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } = {}) {
-  languageOf(directory);
+export function signIn(rawInputs, options = {}) {
+  return withLanguage(options.directory, () => signInFor(rawInputs, options));
+}
+
+async function signInFor(rawInputs, { directory, fetchImpl, specialHosts } = {}) {
   const inputs = resolvePick(rawInputs, directory);
   const found = await survey(inputs, fetchImpl, specialHosts);
-  if (found.failed) return { type: "failed", error: t(found.failed, found.vars) };
+  if (found.failed) return { type: "failed", error: t(found.failed, found.reason ? { why: describe(found.reason) } : undefined) };
   const { base, token, userId, status, self, unreachable, groups, pricing, tokens } = found;
 
   const label = cleanLabel(inputs?.siteLabel, hostOf(base));
@@ -465,8 +474,8 @@ function interviewKeysCleared(metadata, inputs) {
 /** 只用于问答的字段。 */
 const INTERVIEW_KEYS = ["accessToken", "pick", "autoCreate"];
 
-function describe(e) {
-  const message = String(e?.message ?? e ?? "").trim();
+function describe(e, lang) {
+  const message = errorText(e, lang);
   return message.length > 160 ? `${message.slice(0, 160)}…` : message || t("no reason given");
 }
 

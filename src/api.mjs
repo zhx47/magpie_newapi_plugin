@@ -3,7 +3,7 @@
 
 import { USER_AGENT, fetchWithTimeout, isMaskedKey, joinURL } from "./util.mjs";
 import { parseChallenge } from "./runanytime.mjs";
-import { t } from "./i18n.mjs";
+import { errorText, t } from "./i18n.mjs";
 
 // 宿主的模型读取有整体超时，单次请求需要预留其他分组的读取时间。
 const DEFAULT_TIMEOUT = 8000;
@@ -11,13 +11,15 @@ const LIST_TIMEOUT = 10000;
 
 /** 保留 HTTP 状态码、请求地址和站点原始消息的错误。 */
 export class ApiError extends Error {
-  constructor(message, { status = 0, code = "", url = "", body = "" } = {}) {
+  constructor(message, { status = 0, code = "", url = "", body = "", messageKey = "", messageVars } = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.url = url;
     this.body = body;
+    this.messageKey = messageKey;
+    this.messageVars = messageVars;
   }
 }
 
@@ -40,9 +42,11 @@ export function challengeKind(err) {
 /** 用统一的错误类型传递质询信息。 */
 export class ChallengeError extends ApiError {
   constructor(kind, message, details = {}) {
-    super(message || t(kind === "turnstile" ? "the site asks for a Turnstile token" : "the site asks for a Cloudflare challenge"), {
+    const key = kind === "turnstile" ? "the site asks for a Turnstile token" : "the site asks for a Cloudflare challenge";
+    super(message || t(key), {
       ...details,
       code: kind,
+      messageKey: message ? "" : key,
     });
     this.name = "ChallengeError";
   }
@@ -62,12 +66,14 @@ function looksLikeChallenge(res, text) {
   return "";
 }
 
-/** 优先读取响应中的消息字段，否则截取原始正文。 */
+/** 读取结构化错误消息；非 JSON 响应才截取正文，避免把整个 JSON 显示成错误。 */
 function envelopeMessage(payload, text) {
   if (payload && typeof payload === "object") {
-    const m = payload.message ?? payload.error?.message ?? payload.msg ?? payload.detail;
-    if (typeof m === "string" && m.trim()) return m.trim();
+    for (const m of [payload.message, payload.error?.message, payload.msg, payload.detail]) {
+      if (typeof m === "string" && m.trim()) return m.trim();
+    }
     if (payload.error && typeof payload.error === "object" && typeof payload.error.code === "string") return payload.error.code;
+    return "";
   }
   const s = String(text ?? "").trim();
   return s.length > 300 ? `${s.slice(0, 300)}…` : s;
@@ -82,7 +88,7 @@ export async function newapiFetch(base, path, options = {}) {
     return await newapiFetchOnce(base, path, options);
   } catch (e) {
     // 连接失败且未禁用重试时再请求一次；收到 HTTP 响应后不在这里重试。
-    if (e instanceof ApiError && e.status === 0 && options.retry !== false) {
+    if (e instanceof ApiError && e.status === 0 && e.code !== "cancelled" && options.retry !== false) {
       await new Promise((r) => setTimeout(r, 150));
       return newapiFetchOnce(base, path, { ...options, retry: false });
     }
@@ -141,10 +147,16 @@ async function newapiFetchOnce(base, path, options = {}) {
       timeout,
     );
   } catch (e) {
-    if (e?.name === "AbortError") throw new ApiError(t("the request was cancelled"), { url });
+    if (signal?.aborted || e?.name === "AbortError") throw new ApiError(t("the request was cancelled"), {
+      url, code: "cancelled", messageKey: "the request was cancelled",
+    });
+    if (e?.name === "TimeoutError") throw new ApiError(errorText(e), {
+      url, code: "timeout", messageKey: Number.isFinite(e.timeoutMs) ? "the request timed out after {ms} ms" : "the request timed out",
+      messageVars: { ms: e.timeoutMs },
+    });
     // 保留 cause 中的 DNS、连接或证书错误，便于定位 fetch failed 的具体原因。
     const cause = e?.cause?.code ?? e?.cause?.errno ?? "";
-    const why = cause ? `${e?.message ?? e} (${cause})` : (e?.message ?? String(e));
+    const why = cause ? `${errorText(e)} (${cause})` : errorText(e);
     throw new ApiError(t("could not reach {url}: {why}", { url, why }), { url });
   }
 
@@ -160,10 +172,13 @@ async function newapiFetchOnce(base, path, options = {}) {
   }
 
   if (!res.ok) {
-    throw new ApiError(envelopeMessage(payload, text) || `${res.status} ${res.statusText}`, {
+    const message = envelopeMessage(payload, text);
+    throw new ApiError(message || t("the site returned HTTP {status}", { status: res.status }), {
       status: res.status,
       url,
       body: text.slice(0, 500),
+      messageKey: message ? "" : "the site returned HTTP {status}",
+      messageVars: { status: res.status },
     });
   }
 
@@ -171,7 +186,9 @@ async function newapiFetchOnce(base, path, options = {}) {
     const message = envelopeMessage(payload, text);
     const turnstile = /turnstile/i.test(message) || /captcha/i.test(message);
     if (turnstile) throw new ChallengeError("turnstile", message, { status: res.status, url, body: text.slice(0, 500) });
-    throw new ApiError(message || t("New API refused the request"), { status: res.status, url, body: text.slice(0, 500) });
+    throw new ApiError(message || t("New API refused the request"), {
+      status: res.status, url, body: text.slice(0, 500), messageKey: message ? "" : "New API refused the request",
+    });
   }
 
   return { payload, status: res.status, url, text };
@@ -515,7 +532,7 @@ export async function getCheckinStatus(base, token, userId, opts = {}) {
   const { payload, url } = await newapiFetch(base, "/api/user/checkin", { ...opts, token, userId, timeout: opts.timeout ?? 8000 });
   // HTTP 200 也可能返回网页或空正文，不能将其当作签到状态。
   if (payload?.data === undefined && payload?.success === undefined) {
-    throw new ApiError(t("the site answered no check-in state"), { url });
+    throw new ApiError(t("the site answered no check-in state"), { url, messageKey: "the site answered no check-in state" });
   }
   const data = payload?.data ?? payload ?? {};
   const stats = data.stats ?? {};

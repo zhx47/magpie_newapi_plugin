@@ -79,7 +79,7 @@ async function withTransportRetry(fn) {
   try {
     return await fn();
   } catch (e) {
-    if (e?.status !== 0) throw e;
+    if (e?.status !== 0 || e.code === "cancelled") throw e;
     return fn();
   }
 }
@@ -105,6 +105,8 @@ export async function pressCheckin(md, opts = {}) {
     }
     const kind = challengeKind(e);
     if (kind) return challengeResult(kind);
+    // 原版 New API 未开启签到时，GET 状态接口直接返回业务错误。
+    if ([200, 400, 422].includes(e?.status)) return answerOf({ success: false, message: String(e?.message ?? "") }, info);
     throw e;
   }
   if (state) {
@@ -163,7 +165,7 @@ async function pressRunAnyTime(base, token, userId, info, opts) {
   }
 }
 
-/** 将成功、已签到、未开启和验证码要求转换为 Magpie outcome，保留站点原始消息。 */
+/** 已识别的签到状态使用本地文案，无法识别的失败保留站点消息。 */
 function answerOf(result, info) {
   if (result.success) {
     const awarded = Number(result.data?.quota_awarded) || 0;
@@ -175,10 +177,10 @@ function answerOf(result, info) {
   }
 
   const message = String(result.message ?? "").trim();
-  if (/already checked in|今天已签到|已签到/i.test(message)) return { outcome: "done", message };
-  if (/not enabled|disabled|未开启/i.test(message)) return { outcome: "inactive", message };
-  if (/turnstile|captcha|verification failed|验证/i.test(message)) {
-    return { outcome: "captcha", message: message || t(CAPTCHA_KEY.turnstile) };
+  if (/already checked in|已签到|已簽到/i.test(message)) return { outcome: "done", message: t("Already checked in today") };
+  if (/not enabled|disabled|未开启|未開啟|未启用|未啟用/i.test(message)) return { outcome: "inactive", message: t("Check-in is not enabled on this site") };
+  if (/turnstile|captcha|verification failed|验证|驗證/i.test(message)) {
+    return { outcome: "captcha", message: t(CAPTCHA_KEY.turnstile) };
   }
-  return { outcome: "failed", message: message || t("check-in failed") };
+  return { outcome: "failed", message: message ? t("check-in failed: {why}", { why: message }) : t("check-in failed") };
 }

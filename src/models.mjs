@@ -4,6 +4,7 @@ import { chooseProtocols, isChatEndpoint, labelOf, protocolSuffix, wireId } from
 import { cacheKey, caches, groupsOf } from "./state.mjs";
 import { getPricing, getStatus, listModelsForKey, listUserModels } from "./api.mjs";
 import { sortGroups } from "./util.mjs";
+import { numberText } from "./i18n.mjs";
 
 const NPM = {
   chat: "@ai-sdk/openai-compatible",
@@ -30,7 +31,7 @@ export function displayName(siteLabel, model, group, ratio, proto) {
   const bits = [model];
   if (siteLabel) bits.push(siteLabel);
   if (group) bits.push(group);
-  if (ratio && Number(ratio) > 0) bits.push(`×${ratio}`);
+  if (ratio && Number(ratio) > 0) bits.push(`×${numberText(Number(ratio), { maximumFractionDigits: 20 })}`);
   const label = labelOf(proto);
   if (label) bits.push(label);
   return bits.join(" · ");
@@ -142,7 +143,7 @@ async function listModelsWithRetry(base, key, opts) {
   try {
     return await listModelsForKey(base, key, opts);
   } catch (e) {
-    if (e?.status !== 0) throw e;
+    if (e?.status !== 0 || e.code === "cancelled") throw e;
     return listModelsForKey(base, key, opts);
   }
 }

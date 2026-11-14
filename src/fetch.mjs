@@ -5,7 +5,7 @@ import { ChallengeError, isAuthError } from "./api.mjs";
 import { authStyleOf, geminiModelSegment, parseWireId } from "./protocols.mjs";
 import { groupsOf, keysToTry } from "./state.mjs";
 import { USER_AGENT } from "./util.mjs";
-import { t } from "./i18n.mjs";
+import { errorText, t } from "./i18n.mjs";
 
 /** 从 Gemini 路径或 JSON 正文读取分组与模型，未找到时返回 null。 */
 export function readTarget(pathname, bodyText) {
@@ -165,7 +165,9 @@ export function makeFetch(getAuth, { fetchImpl = globalThis.fetch } = {}) {
       if (lastResponse.status === 401 || lastResponse.status === 403) return kept(lastResponse);
       return lastResponse;
     }
-    return jsonError(502, lastError?.message ? `New API: ${lastError.message}` : t("New API: the request failed"));
+    return jsonError(502, lastError
+      ? t("New API: could not reach the site ({why})", { why: errorText(lastError) })
+      : t("New API: the request failed"));
   };
 }
 

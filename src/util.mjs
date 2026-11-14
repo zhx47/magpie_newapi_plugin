@@ -1,5 +1,7 @@
 // 共用工具：地址与 key 处理、缓存哈希、额度换算及带超时的 fetch。
 
+import { numberText, t } from "./i18n.mjs";
+
 /** 管理和推理请求统一使用 Codex CLI 格式的 User-Agent，兼容按 UA 过滤请求的站点。 */
 export const USER_AGENT = "codex_cli_rs/0.146.1 (Ubuntu 22.4.0; x86_64) WindowsTerminal";
 
@@ -131,11 +133,11 @@ export function quotaInfo(status) {
 export function formatQuota(quota, info) {
   const q = Number(quota);
   if (!Number.isFinite(q)) return "—";
-  if (!info?.currency) return `${Math.round(q).toLocaleString("en-US")} quota`;
+  if (!info?.currency) return `${numberText(Math.round(q))} ${t("quota")}`;
   const money = (q / info.perUnit) * (info.rate || 1);
   // 金额不足一个单位时增加小数位，避免小额余额显示为零。
   const digits = Math.abs(money) >= 1 ? 2 : 4;
-  return `${info.symbol}${money.toFixed(digits)}`;
+  return `${info.symbol}${numberText(money, { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
 /** 将额度换算为钱包窗口使用的数值，不带货币符号。 */
@@ -147,13 +149,18 @@ export function quotaAsNumber(quota, info) {
 
 /** 钱包窗口显示的货币单位。 */
 export function quotaUnit(info) {
-  return info?.currency ? info.symbol || "$" : "quota";
+  return info?.currency ? info.symbol || "$" : t("quota");
 }
 
 /** 为 fetch 设置超时，并转发调用方的取消信号。 */
 export async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(new Error(`timed out after ${timeoutMs} ms`)), Math.max(1, timeoutMs));
+  const timer = setTimeout(() => {
+    const reason = new Error(t("the request timed out after {ms} ms", { ms: timeoutMs }));
+    reason.name = "TimeoutError";
+    reason.timeoutMs = timeoutMs;
+    ctrl.abort(reason);
+  }, Math.max(1, timeoutMs));
   const outer = init?.signal;
   const onAbort = () => ctrl.abort(outer?.reason);
   if (outer) {

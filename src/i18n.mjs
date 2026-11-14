@@ -1,15 +1,65 @@
 // 界面文案与语言选择。input.directory 是 Magpie 的配置目录。
 // 登录和选项提供多语言字段，由界面选择；用量、签到和错误按 settings.json 的 lang 翻译。
-// 插件拿不到系统界面语言，因此单一字符串在 system 模式下使用英文。
+// 每次操作单独保存语言，避免并发请求串用文案；system 使用操作系统显示语言。
 
 import fs from "node:fs";
 import path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { systemLanguage } from "./locale.mjs";
 
 /** 插件支持的语言，与 Magpie 一致。 */
 export const LANGS = ["en", "zh", "zh-TW", "ja", "de"];
 
 /** 英文原文作为键，其他语言按语言代码保存；英文直接使用键本身。 */
 const STRINGS = {
+  "quota": {
+    zh: "额度",
+    "zh-TW": "額度",
+    ja: "クォータ",
+    de: "Kontingent",
+  },
+  "the request timed out after {ms} ms": {
+    zh: "请求在 {ms} 毫秒后超时",
+    "zh-TW": "請求在 {ms} 毫秒後逾時",
+    ja: "リクエストは {ms} ミリ秒でタイムアウトしました",
+    de: "Die Anfrage ist nach {ms} ms abgelaufen",
+  },
+  "the request timed out": {
+    zh: "请求超时",
+    "zh-TW": "請求逾時",
+    ja: "リクエストがタイムアウトしました",
+    de: "Die Anfrage ist abgelaufen",
+  },
+  "the network request failed": {
+    zh: "网络请求失败",
+    "zh-TW": "網路請求失敗",
+    ja: "ネットワークリクエストに失敗しました",
+    de: "Die Netzwerkanfrage ist fehlgeschlagen",
+  },
+  "the site returned HTTP {status}": {
+    zh: "站点返回 HTTP {status}",
+    "zh-TW": "站點傳回 HTTP {status}",
+    ja: "サイトが HTTP {status} を返しました",
+    de: "Die Seite hat HTTP {status} zurückgegeben",
+  },
+  "New API: could not reach the site ({why})": {
+    zh: "New API：无法连接站点（{why}）",
+    "zh-TW": "New API：無法連線站點（{why}）",
+    ja: "New API: サイトに接続できません（{why}）",
+    de: "New API: Die Seite ist nicht erreichbar ({why})",
+  },
+  "check-in failed: {why}": {
+    zh: "签到失败：{why}",
+    "zh-TW": "簽到失敗：{why}",
+    ja: "チェックインに失敗しました: {why}",
+    de: "Check-in fehlgeschlagen: {why}",
+  },
+  "could not read the account: {why}": {
+    zh: "无法读取账号信息：{why}",
+    "zh-TW": "無法讀取帳號資訊：{why}",
+    ja: "アカウント情報を読み取れません: {why}",
+    de: "Die Kontoinformationen konnten nicht gelesen werden: {why}",
+  },
   "the site asks for a Turnstile token": {
     zh: "站点要求 Turnstile 验证令牌",
     "zh-TW": "站點要求 Turnstile 驗證權杖",
@@ -402,24 +452,40 @@ const STRINGS = {
   },
 };
 
-/** 当前单一字符串使用的语言。 */
+/** 没有绑定语言上下文时使用的默认语言。 */
 let current = "en";
+const languages = new AsyncLocalStorage();
 
 /** 读取 Magpie 的语言设置。每次调用都会重读，以支持运行中修改语言。 */
-export function languageOf(directory) {
-  if (!directory) return current;
+export async function languageOf(directory, { readSystem = systemLanguage } = {}) {
+  if (!directory) return locale();
+  let selected;
   try {
     const s = JSON.parse(fs.readFileSync(path.join(directory, "settings.json"), "utf8"));
-    current = normalizeLang(s?.lang);
+    selected = s?.lang ?? "system";
   } catch {
-    current = "en";
+    selected = "en";
   }
+  const system = String(selected).trim().toLowerCase() === "system";
+  current = normalizeLang(system ? await Promise.resolve().then(readSystem).catch(() => "en") : selected);
   return current;
 }
 
-/** 将地区语言代码归一化为支持的语言；system 和未知值使用英文。 */
+/** 将语言绑定到本次异步操作，内部查询和回调都使用同一语言。 */
+export async function withLanguage(directory, operation, options) {
+  const lang = await languageOf(directory, options);
+  return languages.run(lang, operation);
+}
+
+/** 提问返回后才执行的校验回调，也保留生成问题时的语言。 */
+export function bindLanguage(operation) {
+  const lang = locale();
+  return (...args) => languages.run(lang, () => operation(...args));
+}
+
+/** 将地区或系统语言代码映射到支持的语言，无法识别时返回英文。 */
 export function normalizeLang(lang) {
-  const l = String(lang ?? "").trim().toLowerCase();
+  const l = String(lang ?? "").trim().split(/[.:@]/)[0].replaceAll("_", "-").toLowerCase();
   if (!l || l === "system") return "en";
   if (l === "en") return l;
   if (/^zh-(tw|hk|mo|hant)/i.test(l)) return "zh-TW";
@@ -431,17 +497,37 @@ export function normalizeLang(lang) {
 
 /** 返回当前语言，供测试和诊断使用。 */
 export function locale() {
-  return current;
+  return languages.getStore() ?? current;
 }
 
-/** 直接设置语言，供测试或没有 Magpie 配置目录的调用方使用。 */
+/** 设置未绑定语言的调用方的默认语言，供测试和独立使用时调用。 */
 export function setLocale(lang) {
   current = normalizeLang(lang);
 }
 
 /** 按当前语言翻译，并用 vars 替换 {name}；缺少翻译时返回原文。 */
 export function t(s, vars) {
-  return translate(s, current, vars);
+  return translate(s, locale(), vars);
+}
+
+/** 数字按界面语言格式化，简体中文使用 zh-CN。 */
+export function numberText(value, options) {
+  return new Intl.NumberFormat(locale() === "zh" ? "zh-CN" : locale(), options).format(value);
+}
+
+/** 翻译插件或运行时的通用错误，保留站点消息和诊断代码。 */
+export function errorText(error, lang = locale()) {
+  const say = (key, vars) => translate(key, lang, vars);
+  if (error?.messageKey) return say(error.messageKey, error.messageVars);
+  if (error?.name === "AbortError") return say("the request was cancelled");
+  if (error?.name === "TimeoutError") {
+    return Number.isFinite(error.timeoutMs)
+      ? say("the request timed out after {ms} ms", { ms: error.timeoutMs })
+      : say("the request timed out");
+  }
+  const message = String(error?.message ?? error ?? "").trim();
+  if (message === "fetch failed" || message === "Failed to fetch") return say("the network request failed");
+  return say(message || "unknown error");
 }
 
 function translate(s, lang, vars) {
@@ -452,11 +538,12 @@ function translate(s, lang, vars) {
   return out;
 }
 
-/** 同时返回当前文案和 Magpie 支持的多语言字段，如 label / labels。 */
+/** 同时生成当前文案和多语言字段。vars 可按语言生成，用于翻译错误原因等参数。 */
 export function words(field, s, vars) {
+  const parameters = (lang) => typeof vars === "function" ? vars(lang) : vars;
   return {
-    [field]: t(s, vars),
-    [`${field}s`]: Object.fromEntries(LANGS.map((lang) => [lang, translate(s, lang, vars)])),
+    [field]: translate(s, locale(), parameters(locale())),
+    [`${field}s`]: Object.fromEntries(LANGS.map((lang) => [lang, translate(s, lang, parameters(lang))])),
   };
 }
 

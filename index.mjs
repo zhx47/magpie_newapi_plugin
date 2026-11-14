@@ -8,7 +8,7 @@ import { PROVIDER, nextQuestion, signIn } from "./src/signin.mjs";
 import { accountOf, caches, groupsOf, runtimeMd } from "./src/state.mjs";
 import { syncAccount } from "./src/sync.mjs";
 import { buildUsage } from "./src/usage.mjs";
-import { languageOf, t, words } from "./src/i18n.mjs";
+import { errorText, t, withLanguage, words } from "./src/i18n.mjs";
 
 const pkg = {
   name: "New API",
@@ -125,8 +125,11 @@ async function modelsFor(provider, auth, options) {
 /** Magpie 加载的插件函数。 */
 export const NewAPI = async (input) => {
   const directory = typeof input?.directory === "string" ? input.directory : "";
-  languageOf(directory);
+  return withLanguage(directory, () => pluginFor(input, directory));
+};
 
+function pluginFor(input, directory) {
+  const localized = (fn) => (...args) => withLanguage(directory, () => fn(...args));
   const options = () => optionsOf(input);
 
   return {
@@ -145,15 +148,11 @@ export const NewAPI = async (input) => {
         return {
           // 占位符防止宿主把访问令牌用于推理；实际请求由 fetch 设置分组 key。
           apiKey: "magpie-newapi",
-          fetch: (...args) => {
-            languageOf(directory);
-            return fetch(...args);
-          },
+          fetch: localized(fetch),
         };
       },
 
-      async usage(getAuth) {
-        languageOf(directory);
+      usage: localized(async (getAuth) => {
         const auth = await getAuth();
         const { base, token } = accountOf(auth);
         if (!base || !token) return { error: t("not signed in"), windows: [] };
@@ -163,12 +162,11 @@ export const NewAPI = async (input) => {
           return await buildUsage(runtimeMd(fresh ?? auth));
         } catch (e) {
           // 管理接口读取失败时保留登录状态，已有分组 key 仍可能可用。
-          return { error: describe(e), windows: [], signIn: "kept" };
+          return { error: t("could not read the account: {why}", { why: describe(e) }), windows: [], signIn: "kept" };
         }
-      },
+      }),
 
-      async checkin(getAuth) {
-        languageOf(directory);
+      checkin: localized(async (getAuth) => {
         const auth = await getAuth();
         const { base, token } = accountOf(auth);
         if (!base || !token) return { outcome: "failed", message: t("not signed in") };
@@ -195,25 +193,24 @@ export const NewAPI = async (input) => {
           if (isAuthError(e)) {
             return { outcome: "failed", message: t("The site refused the access token: {why}", { why: describe(e) }) };
           }
-          return { outcome: "failed", message: describe(e) };
+          return { outcome: "failed", message: t("check-in failed: {why}", { why: describe(e) }) };
         }
         if (result.blocked) {
           await markCheckinBlocked(input, current, result.blocked);
           return { outcome: "captcha", message: result.message };
         }
         return result;
-      },
+      }),
     },
 
     provider: {
       id: PROVIDER,
-      async models(provider, { auth } = {}) {
-        languageOf(directory);
+      models: localized(async (provider, { auth } = {}) => {
         return modelsFor(provider, auth, options());
-      },
+      }),
     },
   };
-};
+}
 
 // 对象形式的入口让 Magpie 只加载 server，避免将其他导出函数识别为插件。
 export default { id: PROVIDER, server: NewAPI };
@@ -265,6 +262,6 @@ async function markCheckinBlocked(input, auth, kind) {
 }
 
 function describe(e) {
-  const message = String(e?.message ?? e ?? "").trim();
+  const message = errorText(e);
   return message.length > 300 ? `${message.slice(0, 300)}…` : message || t("unknown error");
 }

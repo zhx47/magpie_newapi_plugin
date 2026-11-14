@@ -18,7 +18,7 @@ async function retried(fn) {
   try {
     return await fn();
   } catch (e) {
-    if (e?.status !== 0) throw e;
+    if (e?.status !== 0 || e.code === "cancelled") throw e;
     return fn();
   }
 }
@@ -100,6 +100,6 @@ export function walletWindow(self, info) {
     used,
     amount: spent,
     limit: total,
-    unit: info.currency ? quotaUnit(info) : "quota",
+    unit: quotaUnit(info),
   };
 }

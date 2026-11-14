@@ -151,11 +151,11 @@ test("每个实例使用自己的设置目录，缺失或损坏的设置退回�
   assert.equal((await chinese.auth.methods[0].ask({})).message, "New API 站点地址");
   assert.equal((await german.auth.methods[0].ask({})).message, "New API Basis-URL");
   fs.writeFileSync(path.join(chineseDir, "settings.json"), "{");
-  assert.equal(languageOf(chineseDir), "en");
+  assert.equal(await languageOf(chineseDir), "en");
   fs.unlinkSync(path.join(germanDir, "settings.json"));
-  assert.equal(languageOf(germanDir), "en");
+  assert.equal(await languageOf(germanDir), "en");
   writeLang(chineseDir, "zh-TW");
-  assert.equal(languageOf(chineseDir), "zh-TW");
+  assert.equal(await languageOf(chineseDir), "zh-TW");
 });
 
 test("每种语言都有每一条文案", () => {
@@ -186,7 +186,7 @@ test("Magpie 的 lang 值都折到插件支持的语言", () => {
   assert.equal(normalizeLang("ja-JP"), "ja");
   assert.equal(normalizeLang("de"), "de");
   assert.equal(normalizeLang("de-DE"), "de");
-  // 单一字符串无法获知系统界面语言，system 与未知语言使用英文。
+  // normalizeLang 只做语言代码归一化；system 由 languageOf 查询操作系统后再转换。
   assert.equal(normalizeLang("system"), "en");
   assert.equal(normalizeLang(""), "en");
   assert.equal(normalizeLang("fr"), "en");
