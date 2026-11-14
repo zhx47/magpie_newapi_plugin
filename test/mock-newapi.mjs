@@ -1,6 +1,5 @@
-// 测试用的「盒装 New API 站点」：本插件用到的那些接口，
-// 以及 New API 真实发出的信封（拒绝时是 HTTP 200 + success:false、
-// 列表里的 key 是掩码、要求质询时返回质询页）。
+// 本地 New API 模拟站点，覆盖插件使用的管理、推理和签到接口。
+// 可模拟 success: false 业务失败、掩码 key、质询和站点接口差异。
 
 import http from "node:http";
 import { createHash } from "node:crypto";
@@ -9,9 +8,8 @@ import { digestMatches } from "../src/runanytime.mjs";
 
 let mockSeq = 0;
 
-// 每个测试进程一个监听器，每个站点是它下面的一个路径前缀。
-// 每个测试都起一个新服务器会不停消耗临时端口（Windows 上还会堆 TIME_WAIT），
-// 表现为明明在监听的站点偶尔报 "fetch failed"。
+// 同一测试进程共享监听器，每个模拟站点使用独立路径。
+// 减少临时端口和 Windows TIME_WAIT 占用，避免测试间连接不稳定。
 const sites = new Map();
 let listening = null;
 let listenerRef = null;
@@ -29,7 +27,7 @@ function listener() {
     }
     site.handle(req, res);
   });
-  // 让事件循环在测试结束后能正常退出。
+  // 监听器不阻止测试进程退出。
   server.unref();
   listenerRef = server;
   listening = new Promise((resolve, reject) => {
@@ -42,7 +40,7 @@ function listener() {
   return listening;
 }
 
-/** 关掉共享的监听器（测试不需要；常驻进程可能需要）。 */
+/** 关闭共享监听器，供常驻进程主动释放资源。 */
 export function shutdownMock() {
   sites.clear();
   if (listenerRef) {
@@ -113,27 +111,13 @@ const GROUPS = {
 };
 
 /**
- * 起一个假的 New API。可选项：
- *   reveal: "allow" | "deny" | "masked"  （token key 的 reveal 行为）
- *   challenge: "" | "cf" | "turnstile"   （签到接口的行为）
- *   pricingClosed: bool                  （/api/pricing 回 403）
- *   checkinEnabled: bool
- *   checkinQuota: number                 （签到奖励额度）
- *   checkinRewardField: "quota_awarded" | "reward"
- *   turnstileCheck: bool                 （/api/status 说需要 Turnstile）
- *   statusTurnstile: bool                （只有 /api/status 说需要，签到接口本身能过：
- *                                         runanytime 就是这种——它挂着 Turnstile，
- *                                         但带访问令牌的 PoW 签到是通的）
- *   quotaPerUnit, quota, usedQuota（额度单位、余额、已用额度）
- *   leanList: bool                       （列表只回 id/name/key/status，分组与额度在详情里）
- *   multiGroup: bool                     （一个 token 的 groups 是数组，可勾多个分组）
- *   modelsDown: bool                     (/v1/models 与 /api/user/models 都回 500:
- *                                         读不到,不代表这个账号没有模型)
+ * 创建独立模拟站点。选项可控制 reveal、质询、定价权限、签到和余额。
+ * leanList / multiGroup 模拟聚合 token 接口；modelsDown 模拟模型读取失败。
  */
 export async function startNewAPI(options = {}) {
   const state = {
     reveal: options.reveal ?? "allow",
-    // 列表接口是否精简、token 是否能勾多个分组：hyxware 那类站点。
+    // 模拟精简 token 列表和多分组 token。
     leanList: options.leanList ?? false,
     multiGroup: options.multiGroup ?? false,
     modelsDown: options.modelsDown ?? false,
@@ -142,7 +126,7 @@ export async function startNewAPI(options = {}) {
     pricingClosed: options.pricingClosed ?? false,
     checkinEnabled: options.checkinEnabled ?? true,
     turnstileCheck: options.turnstileCheck ?? false,
-    // 只有 /api/status 说需要 Turnstile，签到接口本身能过（runanytime 那种）。
+    // 仅状态设置要求 Turnstile，签到仍允许带访问令牌提交，模拟 runanytime。
     statusTurnstile: options.statusTurnstile ?? false,
     quotaPerUnit: options.quotaPerUnit ?? 500000,
     displayInCurrency: options.displayInCurrency ?? true,
@@ -152,17 +136,17 @@ export async function startNewAPI(options = {}) {
     checkedInToday: options.checkedInToday ?? false,
     checkinQuota: options.checkinQuota ?? 5000,
     checkinRewardField: options.checkinRewardField ?? "quota_awarded",
-    // 站点的分组及其模型，可变：管理员会增删，测试也一样。
+    // 可在测试中增删分组和模型，模拟管理员变更。
     groups: { ...GROUPS },
     models: { ...GROUP_MODELS },
-    // runanytime 那类站点：签到前必须先解一道 PoW
+    // 模拟签到前需要 PoW 的站点。
     pow: options.pow ?? null,
-    // 前 N 次提交回「题不对」，用来测重取一道题再试
+    // 前 N 次提交拒绝 PoW，用于验证重新获取题目。
     powRejectFirst: options.powRejectFirst ?? 0,
     powRejected: 0,
-    // 列表接口是否直接给明文 key（默认掩码）
+    // 默认返回掩码，选项可改为明文 key。
     maskKeys: options.maskKeys ?? false,
-    // reveal 接口只认哪个方法："" 两个都认，也可以是 "none"
+    // 指定 reveal 接口接受的方法；空字符串接受两种，none 表示都不接受。
     revealMethod: options.revealMethod ?? "",
     usdExchangeRate: options.usdExchangeRate ?? 7.3,
     checkedIn: [],
@@ -172,12 +156,11 @@ export async function startNewAPI(options = {}) {
     tokens: [
       { id: 1, name: "default", key: DEFAULT_KEY, group: "default", status: 1, expired_time: -1, remain_quota: 0, unlimited_quota: true },
       { id: 2, name: "vip", key: VIP_KEY, group: "vip", status: 1, expired_time: -1, remain_quota: 0, unlimited_quota: true },
-      // svip 完全没有 token，所以它的 key 只能手填或新建。
+      // svip 初始没有 token，用于测试手填和自动创建。
     ],
   };
 
-  // 每个站点还各有一个路径前缀：插件按 base URL 缓存，
-  // 后面的测试复用了临时端口时，不能读到前一个站点的缓存。
+  // 路径前缀区分各模拟站点，避免共享端口时命中其他站点的缓存。
   const prefix = `/s${++mockSeq}-${Date.now().toString(36)}`;
 
   const handle = async (req, res) => {
@@ -194,7 +177,7 @@ export async function startNewAPI(options = {}) {
     });
 
     if (state.challenge === "cf" && req.headers["x-test-cf"] !== "off") {
-      // Cloudflare 质询先拦在签到路由上。
+      // 模拟 Cloudflare 在签到路由前返回拦截页。
       if (url.pathname.includes("/checkin")) {
         res.writeHead(403, { "content-type": "text/html", server: "cloudflare" });
         res.end("<!doctype html><title>Just a moment...</title><div id='cf-challenge'></div>");
@@ -207,12 +190,12 @@ export async function startNewAPI(options = {}) {
       res.end(JSON.stringify(payload));
     };
 
-    // 列举整体读不到(站点抖动):不是「这个账号没有模型」。
+    // 模型读取失败与成功返回空列表是不同场景。
     if (state.modelsDown && (url.pathname === "/v1/models" || url.pathname === "/v1beta/models" || url.pathname === "/api/user/models")) {
       return json({ success: false, message: "the site is having a moment" }, 500);
     }
 
-    // ---- public ----
+    // 公开接口
     if (url.pathname === "/api/status") {
       json({
         success: true,
@@ -249,7 +232,7 @@ export async function startNewAPI(options = {}) {
       return;
     }
 
-    // ---- user ----
+    // 用户接口
     if (url.pathname === "/api/user/self") {
       if (bearer !== ACCESS_TOKEN) {
         json({ success: false, message: "无权进行此操作，未登录且未提供 access token" }, 401);
@@ -284,11 +267,10 @@ export async function startNewAPI(options = {}) {
       return;
     }
 
-    // ---- tokens ----
+    // Token 接口
     if (url.pathname === "/api/token/" && req.method === "GET") {
       if (bearer !== ACCESS_TOKEN) return json({ success: false, message: "unauthorized" }, 401);
-      // maskKeys：列表里也是明文（老版本、或站点没开掩码）
-      // leanList：只回 id/name/key/status/时间，分组和额度只在详情里。
+      // maskKeys 控制是否返回掩码；leanList 将分组和额度字段留在详情接口。
       const items = state.tokens.map((t) => {
         const key = state.maskKeys ? t.key : maskKey(t.key);
         if (!state.leanList) return { ...t, key };
@@ -304,7 +286,7 @@ export async function startNewAPI(options = {}) {
       const t = state.tokens.find((x) => x.id === Number(detail[1]));
       if (!t) return json({ success: false, message: "token not found" }, 404);
       state.detailsRead += 1;
-      // multiGroup 的站点用 groups 数组，可以勾多个分组。
+      // multiGroup 使用 groups 数组保存多个分组。
       const groups = Array.isArray(t.groups) && t.groups.length ? t.groups : [t.group ?? "default"];
       json({
         success: true,
@@ -315,7 +297,7 @@ export async function startNewAPI(options = {}) {
 
     const batch = url.pathname.match(/^\/api\/token\/batch\/keys$/);
     if (batch && req.method === "POST") {
-      // 有的版本没有批量接口；只认 GET 的那些版本通常也没有（batch 是纯 POST）
+      // 模拟没有批量获取接口的版本。
       if (state.revealMethod === "none" || state.revealMethod === "GET") {
         return json({ success: false, message: "not found" }, 404);
       }
@@ -335,7 +317,7 @@ export async function startNewAPI(options = {}) {
     const one = url.pathname.match(/^\/api\/token\/(\d+)\/key$/);
     if (one) {
       if (state.revealMethod === "none") return json({ success: false, message: "not found" }, 404);
-      // 有的版本只认 GET，有的只认 POST：另一个回 405，由插件换一个再试。
+      // 不支持的方法返回 405，验证插件切换 POST / GET。
       if (state.revealMethod && state.revealMethod !== req.method) {
         return json({ success: false, message: "method not allowed" }, 405);
       }
@@ -364,12 +346,12 @@ export async function startNewAPI(options = {}) {
       };
       state.tokens.push(created);
       state.created.push(created);
-      // New API 的 AddToken 既不返回 id 也不返回 key。
+      // 模拟创建 token 后仅返回成功标记，不返回 ID 和 key。
       json({ success: true, message: "" });
       return;
     }
 
-    // ---- relay ----
+    // 推理接口
     if (url.pathname === "/v1/models" || url.pathname === "/v1beta/models") {
       const t = state.tokens.find((x) => x.key === apiKey);
       if (!t) return json({ error: { message: "invalid token", type: "invalid_request_error" } }, 401);
@@ -400,7 +382,7 @@ export async function startNewAPI(options = {}) {
       return;
     }
 
-    // ---- proof of work (runanytime and its like) ----
+    // PoW 接口
     if (url.pathname === "/api/user/pow/challenge" && req.method === "GET") {
       if (!state.pow) return json({ success: false, message: "not found" }, 404);
       if (bearer !== ACCESS_TOKEN) return json({ success: false, message: "unauthorized" }, 401);
@@ -418,7 +400,7 @@ export async function startNewAPI(options = {}) {
       return;
     }
 
-    // ---- check-in ----
+    // 签到接口
     if (url.pathname === "/api/user/checkin" && req.method === "GET") {
       if (bearer !== ACCESS_TOKEN) return json({ success: false, message: "unauthorized" }, 401);
       json({
@@ -486,10 +468,7 @@ export async function startNewAPI(options = {}) {
   };
 }
 
-/**
- * PoW 站点的签到门槛：必须带 pow_challenge / pow_nonce，且 nonce 真的满足难度。
- * 返回 true 表示通过，否则是要回给站点的错误消息。
- */
+/** 验证 pow_challenge 和 pow_nonce。通过返回 true，否则返回业务错误文案。 */
 function checkPow(state, url) {
   const challengeId = url.searchParams.get("pow_challenge") ?? "";
   const nonce = url.searchParams.get("pow_nonce") ?? "";

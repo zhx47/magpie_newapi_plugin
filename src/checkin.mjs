@@ -1,40 +1,24 @@
-// 每日签到，以及围绕它的开关。
-//
-// 有些 New API 站点给签到接口加了 Cloudflare Turnstile 或托管质询。
-// 访问令牌过不去——那需要浏览器。所以插件：
-//   - 检测到质询就把账号标出来，之后的日子直接返回 `captcha`，
-//     不再白花请求；
-//   - 绝不破解或绕过任何质询。
-//
-// 开不开签到由 Magpie 自己的开关决定（Settings → 额度 → 对应账号，
-// 以及 Plugins 里这个插件的每日签到）。插件不另设一个：两个开关
-// 各说各的只会互相矛盾。
-//
-// runanytime.hxi.me 是特例：它在签到前加了一道工作量证明，而且它的
-// 状态接口和 /api/status 都挂着 Turnstile。带访问令牌的签到本身是通的
-// （解完题就成），所以那个站点不读状态、不看 Turnstile，直接取题、算题、
-// 提交（见 runanytime.mjs 与下面的 pressRunAnyTime）。
-//
-// Magpie 自己那个按账号的「每日签到」开关仍然决定这个钩子跑不跑。
+// 每日签到及结果转换。Cloudflare 拦截可持久保存，Turnstile 要求每次重新检查。
+// Magpie 控制是否调用签到钩子；runanytime 使用单独的 PoW 提交流程。
 
 import { ChallengeError, getCheckinStatus, getPowChallenge, postCheckin, challengeKind } from "./api.mjs";
 import { PowError, isRunAnyTimeSite, solveChallenge } from "./runanytime.mjs";
 import { formatQuota, quotaAsNumber, quotaInfo } from "./util.mjs";
 import { t } from "./i18n.mjs";
 
-/** 签到被质询拦下时的文案，键与 outcomes 的 captcha 对应。 */
+/** 质询类型对应的提示文案，均返回 captcha 结果。 */
 const CAPTCHA_KEY = {
   cf: "This site asks for a Cloudflare challenge. Check in on its website.",
   turnstile: "This site asks for a captcha. Check in on its website.",
 };
 
-/** PoW 求解失败时的文案，按原因分。 */
+/** PoW 求解失败原因对应的提示文案。 */
 const POW_MESSAGES = {
   timeout: "The site's proof of work did not finish in time. Check in on its website.",
   exhausted: "The site's proof of work could not be solved. Check in on its website.",
 };
 
-/** 之前见过质询时，钩子回答什么。 */
+/** 为已保存的签到拦截类型生成提示。 */
 export function blockedResult(kind) {
   return {
     outcome: "captcha",
@@ -43,16 +27,15 @@ export function blockedResult(kind) {
 }
 
 /**
- * 把质询变成钩子的回答。Cloudflare 的拦截页会被记下来
- * （调用方存它，第二天的请求就能少一次）；要求 Turnstile 令牌的不记，
- * 因为站点设置随时会变。
+ * Cloudflare 结果带 blocked，供入口保存。
+ * Turnstile 不持久保存，以便站点关闭验证后下次能继续签到。
  */
 function challengeResult(kind) {
   const message = t(CAPTCHA_KEY[kind] ?? CAPTCHA_KEY.cf);
   return kind === "cf" ? { outcome: "captcha", message, blocked: "cf" } : { outcome: "captcha", message };
 }
 
-/** 签到需要的账号要素：base、访问令牌、user id。 */
+/** 读取签到所需的站点地址、访问令牌和用户 ID。 */
 function partsOf(md) {
   return {
     base: String(md?.baseURL ?? md?.base ?? ""),
@@ -61,7 +44,7 @@ function partsOf(md) {
   };
 }
 
-/** 账号 metadata 里的显示设置，用来把额度换算成用户看到的数字。 */
+/** 读取账号保存的额度显示设置，用于换算签到奖励。 */
 function infoOf(md) {
   return quotaInfo({
     quota_per_unit: md.status?.quotaPerUnit,
@@ -73,31 +56,25 @@ function infoOf(md) {
   });
 }
 
-/**
- * 站点的题目算出来的东西：`{ challengeId, nonce }`。
- * 站点没有这道门槛（接口不在）就是 null。
- */
+/** 获取并求解 PoW，返回 { challengeId, nonce }；无有效题目时返回 null。 */
 async function powFor(base, token, userId, opts) {
   const challenge = await getPowChallenge(base, token, userId, opts);
   if (!challenge) return null;
   return { challengeId: challenge.challengeId, nonce: solveChallenge(challenge) };
 }
 
-/** 站点把这次签到算成 PoW 不通过（题过期、已被用过、难度不对）。 */
+/** 判断站点是否因 PoW 校验失败而拒绝签到。 */
 function powRefused(result) {
   return !result.success && /pow/i.test(String(result.message ?? ""));
 }
 
-/** 只读签到状态，不按下去。 */
+/** 读取签到状态，不提交签到。 */
 export async function checkinState(md, opts = {}) {
   const { base, token, userId } = partsOf(md);
   return withTransportRetry(() => getCheckinStatus(base, token, userId, opts));
 }
 
-/**
- * 连接本身失败（status 0：掉线、DNS 抖动）时再读一次。
- * 站点自己说的「不行」绝不重试。
- */
+/** 连接失败（status 0）时重试一次，收到业务响应后不在这里重试。 */
 async function withTransportRetry(fn) {
   try {
     return await fn();
@@ -107,19 +84,14 @@ async function withTransportRetry(fn) {
   }
 }
 
-/**
- * 按下签到。返回 Magpie 要的签到结果；站点要求质询时额外带
- * `blocked: "cf"|"turnstile"`，让调用方去标记账号。
- */
+/** 提交签到并返回 Magpie 结果；Cloudflare 拦截额外返回 blocked: cf。 */
 export async function pressCheckin(md, opts = {}) {
   const { base, token, userId } = partsOf(md);
   if (!base || !token) return { outcome: "failed", message: t("not signed in") };
 
   const info = infoOf(md);
 
-  // runanytime 那类站点：不读状态、不看 Turnstile。它的状态接口和
-  // /api/status 都挂着 Turnstile，读了只会得到「去 App 里签到」，
-  // 而带访问令牌的 PoW 签到本身是通的。
+  // runanytime 的状态接口需要 Turnstile，但访问令牌可提交 PoW 签到，因此跳过状态读取。
   if (isRunAnyTimeSite(base, opts?.specialHosts)) {
     return pressRunAnyTime(base, token, userId, info, opts);
   }
@@ -150,9 +122,7 @@ export async function pressCheckin(md, opts = {}) {
       };
     }
   }
-  // 站点说它的签到需要 Turnstile 令牌：不带令牌按下去只会被拒，
-  // 那就别花这个请求。只有 Cloudflare 拦截页会被记住：
-  // 站点可能把 Turnstile 关掉，第二天读一次就知道了。
+  // 站点已要求 Turnstile 时直接提示；该状态不持久保存，下次重新检查。
   if (md.status?.turnstile) {
     return { outcome: "captcha", message: t(CAPTCHA_KEY.turnstile) };
   }
@@ -170,16 +140,8 @@ export async function pressCheckin(md, opts = {}) {
 }
 
 /**
- * runanytime.hxi.me 的签到：取题 → 算题 → 提交，不读状态。
- *
- * 不读状态是有意的：这个站点的状态接口和 /api/status 都挂着 Turnstile，
- * 读到的只会是「该去 App 里签到」，而带访问令牌的 PoW 签到本身是通的。
- *
- * 提交到 /api/user/checkin。第一次提交可能因为题过期或被用过而失败——题是一次性
- * 的，而算题、等请求都可能把时间花掉。被站点说 PoW 不对就重新要一道题
- * 再试一次，绝不重放旧题；第二次还不行就如实报告，不会一直要题。
- *
- * 站点把这道门槛去掉了（题目接口 404）就照常提交，和别的站点一样。
+ * runanytime 先获取 PoW、求解并提交签到，不读取状态接口。
+ * PoW 被拒后最多获取新题重试一次；没有题目时直接提交普通签到。
  */
 async function pressRunAnyTime(base, token, userId, info, opts) {
   try {
@@ -201,12 +163,7 @@ async function pressRunAnyTime(base, token, userId, info, opts) {
   }
 }
 
-/**
- * 站点的签到回答 → Magpie 的 outcome。
- *
- * 成功就是 claimed/done；「今天已经签过」「签到没开」这两种是站点在
- * 说状态，不是失败；Turnstile 拒绝如实报告，但不标记账号。
- */
+/** 将成功、已签到、未开启和验证码要求转换为 Magpie outcome，保留站点原始消息。 */
 function answerOf(result, info) {
   if (result.success) {
     const awarded = Number(result.data?.quota_awarded) || 0;

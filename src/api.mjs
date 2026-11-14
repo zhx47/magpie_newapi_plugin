@@ -1,21 +1,15 @@
-// New API 的 HTTP 接口：统一信封（{success, message, data}）、
-// 管理接口（用户、分组、定价、令牌、签到）和推理接口
-// （models、chat、responses、messages、gemini）。
-//
-// New API 大多数管理类失败都用 HTTP 200 + {success:false, message} 回答，
-// 所以这里从不只看状态码。
+// New API 管理接口及模型列表的 HTTP 封装。
+// 管理接口可能用 HTTP 200 返回 success: false，因此同时检查状态码和响应内容。
 
 import { USER_AGENT, fetchWithTimeout, isMaskedKey, joinURL } from "./util.mjs";
 import { parseChallenge } from "./runanytime.mjs";
 import { t } from "./i18n.mjs";
 
-// Magpie 给一个供应商的整个模型钩子只有 20 秒（gui/providers.go 的 Refetch）。
-// 单个请求绝不能吃掉全部，否则列举会以 "context deadline exceeded" 失败，
-// 而不是把本来能拿到的列表显示出来。
+// 宿主的模型读取有整体超时，单次请求需要预留其他分组的读取时间。
 const DEFAULT_TIMEOUT = 8000;
 const LIST_TIMEOUT = 10000;
 
-/** 带 HTTP 状态码和站点原话的错误。 */
+/** 保留 HTTP 状态码、请求地址和站点原始消息的错误。 */
 export class ApiError extends Error {
   constructor(message, { status = 0, code = "", url = "", body = "" } = {}) {
     super(message);
@@ -27,15 +21,12 @@ export class ApiError extends Error {
   }
 }
 
-/** 这个错误是否表示访问令牌本身被拒绝。 */
+/** 判断请求是否收到认证或权限拒绝。 */
 export function isAuthError(err) {
   return err instanceof ApiError && (err.status === 401 || err.status === 403);
 }
 
-/**
- * 这个错误是否是 Cloudflare / Turnstile 质询：站点要一个浏览器。
- * 这里绝不尝试绕过。
- */
+/** 从错误代码或响应文本识别 Cloudflare / Turnstile 质询。 */
 export function challengeKind(err) {
   if (err?.code === "cf") return "cf";
   if (err?.code === "turnstile") return "turnstile";
@@ -46,10 +37,10 @@ export function challengeKind(err) {
   return "";
 }
 
-/** 把质询表示成错误，让每个调用方用同一种方式处理。 */
+/** 用统一的错误类型传递质询信息。 */
 export class ChallengeError extends ApiError {
   constructor(kind, message, details = {}) {
-    super(message || (kind === "turnstile" ? "the site asks for a Turnstile token" : "the site asks for a Cloudflare challenge"), {
+    super(message || t(kind === "turnstile" ? "the site asks for a Turnstile token" : "the site asks for a Cloudflare challenge"), {
       ...details,
       code: kind,
     });
@@ -71,7 +62,7 @@ function looksLikeChallenge(res, text) {
   return "";
 }
 
-/** New API 信封里的消息；没有就取正文的短形式。 */
+/** 优先读取响应中的消息字段，否则截取原始正文。 */
 function envelopeMessage(payload, text) {
   if (payload && typeof payload === "object") {
     const m = payload.message ?? payload.error?.message ?? payload.msg ?? payload.detail;
@@ -83,19 +74,14 @@ function envelopeMessage(payload, text) {
 }
 
 /**
- * 向 New API 站点发一个请求。
- *
- * `token` 作为 Authorization bearer 发出（管理接口）。
- * `apiKey` 按目标推理接口读的方式发出（Bearer、x-api-key 或 x-goog-api-key），
- * 由接口决定。
- * `userId` 在知道时作为 New-Api-User 发出，给需要它的老版本用。
+ * 发送站点请求：token 用于管理接口，apiKey 按推理协议设置认证头。
+ * 已知 userId 时附带 New-Api-User，兼容要求该字段的站点。
  */
 export async function newapiFetch(base, path, options = {}) {
   try {
     return await newapiFetchOnce(base, path, options);
   } catch (e) {
-    // 站点还没回答连接就断了，说明不了站点怎样：再试一次。
-    // 只要收到回答，无论多糟，都是最终结果。
+    // 连接失败且未禁用重试时再请求一次；收到 HTTP 响应后不在这里重试。
     if (e instanceof ApiError && e.status === 0 && options.retry !== false) {
       await new Promise((r) => setTimeout(r, 150));
       return newapiFetchOnce(base, path, { ...options, retry: false });
@@ -156,8 +142,7 @@ async function newapiFetchOnce(base, path, options = {}) {
     );
   } catch (e) {
     if (e?.name === "AbortError") throw new ApiError(t("the request was cancelled"), { url });
-    // cause 里才是真正的故障（ECONNREFUSED、ENOTFOUND、证书），
-    // 光一句 "fetch failed" 对用户毫无信息。
+    // 保留 cause 中的 DNS、连接或证书错误，便于定位 fetch failed 的具体原因。
     const cause = e?.cause?.code ?? e?.cause?.errno ?? "";
     const why = cause ? `${e?.message ?? e} (${cause})` : (e?.message ?? String(e));
     throw new ApiError(t("could not reach {url}: {why}", { url, why }), { url });
@@ -192,7 +177,7 @@ async function newapiFetchOnce(base, path, options = {}) {
   return { payload, status: res.status, url, text };
 }
 
-/** GET /api/status —— 公开；额度单位、货币显示、签到与 Turnstile 开关。 */
+/** GET /api/status：额度单位、货币显示及签到设置。 */
 export async function getStatus(base, opts = {}) {
   const { payload } = await newapiFetch(base, "/api/status", { ...opts, timeout: opts.timeout ?? 8000 });
   const data = payload?.data ?? payload ?? {};
@@ -213,7 +198,7 @@ export async function getStatus(base, opts = {}) {
   };
 }
 
-/** GET /api/user/self —— id、用户名、分组、剩余额度、已用额度、请求数。 */
+/** GET /api/user/self：用户身份、分组和额度信息。 */
 export async function getUserSelf(base, token, userId, opts = {}) {
   const { payload } = await newapiFetch(base, "/api/user/self", { ...opts, token, userId });
   const data = payload?.data ?? payload ?? {};
@@ -260,8 +245,8 @@ function parseGroupPayload(payload) {
 }
 
 /**
- * GET /api/user/self/groups，/api/user/groups 作为后备。
- * 404 或空答案就换下一个路径。
+ * 依次尝试 GET /api/user/self/groups 和 /api/user/groups。
+ * 404、连接失败或空结果时尝试下一个地址；认证拒绝向上传递。
  */
 export async function getUserGroups(base, token, userId, opts = {}) {
   const paths = ["/api/user/self/groups", "/api/user/groups"];
@@ -284,9 +269,8 @@ export async function getUserGroups(base, token, userId, opts = {}) {
 }
 
 /**
- * GET /api/pricing —— 模型广场：哪些分组提供某个模型、它支持哪些端点类型，
- * 以及各分组倍率。多数站点公开，有些要登录，少数只对管理员开放
- * （这时返回空，调用方退回 /v1/models 与 /api/user/models）。
+ * GET /api/pricing：模型、分组、端点类型和定价信息。
+ * 读取失败返回 null，质询错误向上传递，调用方可使用后备模型列表。
  */
 export async function getPricing(base, token, userId, opts = {}) {
   let payload;
@@ -333,7 +317,7 @@ export async function getPricing(base, token, userId, opts = {}) {
   return { models, groupRatio, usableGroup, autoGroups, pricingVersion: String(payload?.pricing_version ?? "") };
 }
 
-/** GET /api/token/ 的一页（列表接口从不返回完整 key）。 */
+/** 兼容 token 列表直接返回数组或 data.items 的响应格式。 */
 function parseTokenPage(payload) {
   const data = payload?.data ?? payload ?? {};
   const items = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : [];
@@ -342,8 +326,8 @@ function parseTokenPage(payload) {
 }
 
 /**
- * 账号的全部 token，跨页读取。站点返回的 `key` 是掩码；
- * 完整值要另走 revealTokenKeys，而且只对它允许的 id 有效。
+ * 分页读取 token，每页 100 条，最多十页。
+ * key 可能是明文或掩码；掩码需要通过 revealTokenKeys 获取完整值。
  */
 export async function listTokens(base, token, userId, opts = {}) {
   const pageSize = 100;
@@ -398,7 +382,7 @@ export async function listTokens(base, token, userId, opts = {}) {
   });
 }
 
-/** 这个 token 还能用：未禁用、未过期、没用完。 */
+/** 过滤已禁用、已过期或额度耗尽的 token。 */
 export function tokenUsable(t, now = Date.now() / 1000) {
   if (!t) return false;
   if (t.status === 2 || t.status === 3) return false; // 已禁用 / 已过期
@@ -408,11 +392,8 @@ export function tokenUsable(t, now = Date.now() / 1000) {
 }
 
 /**
- * 按 id 取 token 的完整 key，能取到多少算多少。
- *
- * 顺序是：批量接口 → 逐个 POST → 逐个 GET。同一个 `/api/token/:id/key`
- * 在不同版本上收不同的方法（有的只认 POST，有的只认 GET），所以两种都试。
- * 任何失败都不致命：调用方保留已拿到的，剩下的问用户。
+ * 先批量获取 key，再逐个获取缺少的项；返回成功获取的结果。
+ * 质询错误向上传递，其他失败由调用方处理缺少的 key。
  */
 export async function revealTokenKeys(base, token, userId, ids, opts = {}) {
   const keys = new Map();
@@ -436,8 +417,7 @@ export async function revealTokenKeys(base, token, userId, ids, opts = {}) {
           if (k && !isMaskedKey(k)) keys.set(Number(id), k);
         }
       } catch (e) {
-        // 批量接口不可用（版本没有、或没权限）：逐个试还有机会，
-        // 所以这里什么都不做。
+        // 批量获取失败后仍可尝试单个 token 接口。
         if (e instanceof ChallengeError) throw e;
       }
     }
@@ -452,10 +432,8 @@ export async function revealTokenKeys(base, token, userId, ids, opts = {}) {
 }
 
 /**
- * 一个 token 的完整 key：先 POST，再 GET。
- *
- * 返回 null 表示两条路都不通（没有权限、或者站点两个方法都不支持）。
- * 掩码值不算 key：有的站点用 200 回一个掩码。
+ * 先用 POST 获取 key；方法不支持或未返回明文时尝试 GET。
+ * 不接受掩码；未取得完整 key 时返回 null，质询错误向上传递。
  */
 export async function revealOne(base, token, userId, id, opts = {}) {
   for (const method of ["POST", "GET"]) {
@@ -465,8 +443,7 @@ export async function revealOne(base, token, userId, id, opts = {}) {
       if (key && !isMaskedKey(key)) return key;
     } catch (e) {
       if (e instanceof ChallengeError) throw e;
-      // 401/403 是站点在说「不给你看」，换方法也一样；404/405 才是
-      // 「这个版本没有这个方法」，值得再试另一个。
+      // 认证拒绝不再切换方法；只有 404 / 405 表示可尝试其他方法。
       if (isAuthError(e)) return null;
       const status = /** @type {ApiError} */ (e)?.status;
       if (status !== 404 && status !== 405) return null;
@@ -475,10 +452,7 @@ export async function revealOne(base, token, userId, id, opts = {}) {
   return null;
 }
 
-/**
- * POST /api/token/ —— 为某个分组建一个 token。New API 只回 success，
- * 既不给 id 也不给 key，所以调用方要重新列一遍 token 再 reveal。
- */
+/** POST /api/token/ 创建分组 token。响应通常不含 ID 和 key，创建后需重新查询。 */
 export async function createToken(base, token, userId, group, name, opts = {}) {
   await newapiFetch(base, "/api/token/", {
     ...opts,
@@ -498,7 +472,7 @@ export async function createToken(base, token, userId, group, name, opts = {}) {
   });
 }
 
-/** 用分组 key 调 GET /v1/models：这个 key 能调哪些模型。 */
+/** 用推理 key 调用 GET /v1/models，读取该 key 可使用的模型。 */
 export async function listModelsForKey(base, key, opts = {}) {
   const { payload } = await newapiFetch(base, "/v1/models", {
     ...opts,
@@ -522,7 +496,7 @@ export async function listModelsForKey(base, key, opts = {}) {
   return [...new Set(out)];
 }
 
-/** GET /api/user/models?group= —— 模型广场关闭时的后备模型列表。 */
+/** GET /api/user/models?group=：模型广场不可用时的后备列表。 */
 export async function listUserModels(base, token, userId, group, opts = {}) {
   const { payload } = await newapiFetch(base, "/api/user/models", {
     ...opts,
@@ -536,12 +510,12 @@ export async function listUserModels(base, token, userId, group, opts = {}) {
   return [];
 }
 
-/** GET /api/user/checkin —— 签到开关与今天的状态。 */
+/** GET /api/user/checkin：签到开关和当天状态。 */
 export async function getCheckinStatus(base, token, userId, opts = {}) {
   const { payload, url } = await newapiFetch(base, "/api/user/checkin", { ...opts, token, userId, timeout: opts.timeout ?? 8000 });
-  // 200 的页面或空正文不是签到状态。
+  // HTTP 200 也可能返回网页或空正文，不能将其当作签到状态。
   if (payload?.data === undefined && payload?.success === undefined) {
-    throw new ApiError("the site answered no check-in state", { url });
+    throw new ApiError(t("the site answered no check-in state"), { url });
   }
   const data = payload?.data ?? payload ?? {};
   const stats = data.stats ?? {};
@@ -557,10 +531,7 @@ export async function getCheckinStatus(base, token, userId, opts = {}) {
   };
 }
 
-/**
- * 站点的 PoW 题目（只有 runanytime 那类站点有）。站点没有这道门槛时
- * 返回 null——404/405 是正常的，说明它就是个普通 New API。
- */
+/** 读取 PoW 题目；404 / 405 或无效数据返回 null，由调用方继续普通签到流程。 */
 export async function getPowChallenge(base, token, userId, opts = {}) {
   try {
     const { payload } = await newapiFetch(base, "/api/user/pow/challenge", {
@@ -574,15 +545,14 @@ export async function getPowChallenge(base, token, userId, opts = {}) {
   } catch (e) {
     if (e instanceof ChallengeError || isAuthError(e)) throw e;
     if (e?.status === 404 || e?.status === 405) return null;
-    // 题目格式不对和「没有这道题」不是一回事，但对签到来说都是算不了：
-    // 交给调用方退回普通流程，站点自己会说要不要 PoW。
+    // 题目格式无效时无法求解，返回 null。
     throw e;
   }
 }
 
 /**
- * POST /api/user/checkin —— 按下签到。
- * `pow` 是 `{ challengeId, nonce }`：加了 PoW 门槛的站点要这两个查询参数。
+ * POST /api/user/checkin 提交签到。
+ * pow 中的 challengeId 和 nonce 作为查询参数提交给支持 PoW 的站点。
  */
 export async function postCheckin(base, token, userId, opts = {}) {
   const pow = opts.pow ?? null;
@@ -590,14 +560,14 @@ export async function postCheckin(base, token, userId, opts = {}) {
   try {
     const { payload } = await newapiFetch(base, "/api/user/checkin", { ...opts, token, userId, method: "POST", query });
     const r = checkinResult(payload);
-    // 有些站点只给 {data:{reward}}，没有 success 标记。
+    // 兼容只有 data.reward、没有 success 的成功响应。
     if (!r.success && payload?.data?.reward !== undefined) {
       return { success: true, message: r.message, data: { quota_awarded: Number(payload.data.reward) || 0, checkin_date: String(payload.data.checkin_date ?? "") } };
     }
     return r;
   } catch (e) {
     if (e instanceof ChallengeError || isAuthError(e)) throw e;
-    // 业务拒绝（已签、没开启、PoW 不对、参数缺了）如实交给调用方。
+    // 业务拒绝保留站点消息，由调用方区分已签到、未开启和 PoW 失败。
     if (e?.status === 200 || e?.status === 400 || e?.status === 422) {
       return { success: false, message: String(e?.message ?? "") };
     }

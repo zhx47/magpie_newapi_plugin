@@ -75,7 +75,7 @@ test("quotaInfo and formatQuota follow the site's display", () => {
   assert.equal(custom.symbol, "¤");
   assert.equal(formatQuota(500000, custom), "¤2.00");
 
-  // 人民币用 usd_exchange_rate 换算，不用自定义汇率；美元从不换算。
+  // CNY 使用 usd_exchange_rate；USD 保持基准金额，不使用自定义汇率。
   const cnyRate = quotaInfo({ quota_per_unit: 500000, display_in_currency: true, quota_display_type: "CNY", usd_exchange_rate: 7.3, custom_currency_exchange_rate: 1 });
   assert.equal(cnyRate.rate, 7.3);
   const usdWithRate = quotaInfo({ quota_per_unit: 500000, display_in_currency: true, quota_display_type: "USD", usd_exchange_rate: 7.3 });

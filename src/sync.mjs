@@ -1,18 +1,5 @@
-// 让账号保持最新。
-//
-// New API 站点的分组会变：管理员新增、改名或关闭分组，key 也可能被吊销。
-// 账号的 metadata 里有一张分组表（见 state.mjs），登录之后只有这个模块写它：
-//
-//   - 站点提供的每个分组都在表里，带倍率和描述；
-//   - 站点已有可用 token 的分组，直接取它的 key；
-//   - 站点拒绝某个 key 时，把该分组标成 refused；
-//   - 站点不再提供的分组标成 gone，key 仍然保留；
-//   - 没有 key 的分组向站点要一次（开了自动创建才要）；
-//     要不到就标成 tried，以后不再建第二个。
-//
-// 它只在 `auth.usage`（10 分钟节流）和 `auth.checkin`（每天一次）里跑，
-// 绝不在 `provider.models` 里跑：Magpie 给那个钩子一共 20 秒，
-// 还和其他供应商共用，所以它必须是纯读。
+// 同步站点分组、补充分组 key 并更新可用状态。
+// 由用量和签到钩子调用；模型钩子只读取信息，不创建 token 或写回账号。
 
 import {
   ChallengeError,
@@ -27,22 +14,15 @@ import { caches, cacheKey, groupsOf, sortGroups } from "./state.mjs";
 import { cleanLabel, isMaskedKey, normalizeApiKey } from "./util.mjs";
 import { t } from "./i18n.mjs";
 
-/** 一次读取信任它上次看到的结果多久。 */
+/** 同一账号的同步间隔，强制同步不受此限制。 */
 export const SYNC_EVERY_MS = 10 * 60_000;
 
-/**
- * 每个账号上次同步的时间，只放内存。写成 metadata 字段的话，
- * 只有别的东西也变了才会写回，于是分组稳定的账号每次读取都会重新同步
- * ——这正是它取代的那个 bug。
- */
+/** 同步时间保存在内存中，不依赖 metadata 是否发生变化并写回。 */
 const lastSync = new Map();
 
 /**
- * 一个 key 能不能用：向站点要它能调的模型。这和列举模型时对同一分组发的
- * 是同一个请求，所以共用那个缓存键：登录、同步、列模型加起来只花
- * 每个 key 一次请求，而不是三次。
- *
- * 回答里的 `why` 就是分组的 `problem` 记的东西："refused"。
+ * 用 /v1/models 校验 key，与模型读取共用缓存。
+ * 返回 ok、失败原因 why，以及连接失败时的 transient 标记。
  */
 export async function checkKey(base, group, key, { fetchImpl } = {}) {
   const k = normalizeApiKey(key);
@@ -61,12 +41,12 @@ export async function checkKey(base, group, key, { fetchImpl } = {}) {
     else if (e?.status === 0) return { ok: false, why: "unreachable", transient: true };
     else out = { ok: false, why: "refused" };
   }
-  // 网络抖动不是判定结果，不缓存。
+  // 连接失败不缓存，后续调用可以重新校验。
   if (!out.transient) caches.keyCheck.set(cache, out, 5 * 60_000);
   return out;
 }
 
-/** 站点当前的分组，问不到就返回 null。 */
+/** 读取站点分组。空结果或普通读取失败返回 null，认证与质询错误向上传递。 */
 export async function readGroups({ base, token, userId, fetchImpl, specialHosts }) {
   try {
     const groups = await readSiteGroups({ base, token, userId, fetchImpl, specialHosts });
@@ -78,8 +58,8 @@ export async function readGroups({ base, token, userId, fetchImpl, specialHosts 
 }
 
 /**
- * 给还没有 key 的分组找 key，来源是站点已经有的 token：
- * 每个分组取最新那条可用的 token，reveal 出它的 key。这里不创建任何东西。
+ * 按传入列表顺序，为每组选择第一个可用 token。
+ * 明文 key 直接使用，掩码通过 reveal 获取；此函数不创建 token。
  */
 export async function keysFromTokens({ base, token, userId, groups, tokens, fetchImpl }) {
   const found = {};
@@ -92,7 +72,7 @@ export async function keysFromTokens({ base, token, userId, groups, tokens, fetc
   }
   if (!newest.size) return found;
 
-  // 列表里已经是明文的分组不用再问：只有掩码或空着的才值得 reveal。
+  // 只有掩码或空 key 才需要调用 reveal。
   const need = [];
   for (const [group, tk] of newest) {
     const listed = String(tk.key ?? "").trim();
@@ -108,18 +88,14 @@ export async function keysFromTokens({ base, token, userId, groups, tokens, fetc
       if (key) found[group] = key;
     }
   } catch {
-    // 读不出来：这些分组交给用户手填
+    // 保留已获取的 key，缺少的由调用方继续处理。
   }
   return found;
 }
 
 /**
- * 让站点为某个分组建一个 token 并取回 key。一个 token、一个分组、不重试：
- * 返回 `undefined` 表示「没要到」，调用方据此把分组标成 tried。
- *
- * 新 token 靠「列表里多出来的 id」找，不靠名字：名字会被截断并带时间戳，
- * 一旦对不上就像「什么都没建成」，于是被无限重试——一个分组就这样堆出
- * 一百多个 token。
+ * 为一个分组创建 token 并读取 key，失败返回 undefined。
+ * 按创建前后新增的 ID 查找 token，避免站点截断或修改名称导致匹配失败。
  */
 export async function createKey({ base, token, userId, label, group, tokens, fetchImpl, specialHosts }) {
   const before = new Set((tokens ?? []).map((t) => t.id));
@@ -142,8 +118,7 @@ export async function createKey({ base, token, userId, label, group, tokens, fet
     return undefined;
   }
   try {
-    // 特化站点读回来的列表已经按分组拆好了（一个 token 服务的每个分组
-    // 各一条），所以这里一律按 `group` 认。
+    // 适配后的 token 列表已按分组展开，使用 group 匹配新 token。
     const after = await readTokenList({ base, token, userId, fetchImpl, specialHosts });
     const made = after.filter((t) => (t.group || "default") === group).filter((t) => !before.has(t.id)).sort((a, b) => b.id - a.id)[0];
     if (!made) return undefined;
@@ -155,10 +130,8 @@ export async function createKey({ base, token, userId, label, group, tokens, fet
 }
 
 /**
- * 把账号的 `groups` 更新到最新。
- *
- * 返回 `{ groups, changed, notes }`：`groups` 是要写回的整张表，
- * 什么都没变时就是原来那张。站点连不上就原样不动。
+ * 返回更新后的 groups、是否变化的 changed 和诊断 notes。
+ * 站点信息不完整时保留已有分组与 key。
  */
 export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Date.now(), force = false, budgetMs = 8000, specialHosts } = {}) {
   const base = String(md?.baseURL ?? "");
@@ -173,7 +146,7 @@ export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Dat
   if (!force && now - last < SYNC_EVERY_MS) return { groups: before, changed: false, notes: [] };
   lastSync.set(id, now);
 
-  // 预算用完前读到多少就写多少，剩下的留到下一次。
+  // 部分步骤受时间预算限制，超时先返回已有结果；Promise.race 不会取消进行中的请求。
   const deadline = now + budgetMs;
   const left = () => deadline - Date.now();
   const inTime = async (p) => {
@@ -190,7 +163,7 @@ export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Dat
     }
   };
 
-  // 站点自己的分组表：名字、倍率、描述。
+  // 读取站点当前的分组倍率和描述。
   let siteGroups = null;
   try {
     siteGroups = await inTime(readGroups({ base, token, userId, fetchImpl, specialHosts }));
@@ -199,17 +172,12 @@ export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Dat
     notes.push(`读不到站点的分组：${String(e?.message ?? e).slice(0, 100)}`);
   }
 
-  // 站点懂的所有分组：站点自己的分组表，加上特化站点才有的
-  // 「token 另外认领的分组」（hyxware 的聚合 token：分组表里没有 A，
-  // 但一条 A,B 的 token 说明 A 能用）。通用站点不读这一遍，
-  // 分组表仍然完全以站点为准。
+  // 适配站点可能需要从聚合 token 补充可用分组，通用站点无需提前读取 token。
   const special = siteFor(base, specialHosts);
   let tokens = special ? (await inTime(readTokenList({ base, token, userId, fetchImpl, specialHosts }).catch(() => []))) ?? [] : null;
   const extraGroups = special && tokens ? groupsFromTokens(base, tokens, specialHosts) : [];
 
-  // 站点给了分组表就以它为准；读不到就**从账号现有的表出发**。
-  // 从空表出发会把整张表（包括手填的 key）一起清掉——很多站点把
-  // /api/user/self/groups 藏在权限后面，那个接口一 403，账号就空了。
+  // 读取到站点分组时更新表；否则从已有表开始，避免权限或网络问题清除已保存的 key。
   let next = {};
   if (siteGroups) {
     for (const [name, info] of Object.entries(siteGroups)) {
@@ -218,8 +186,7 @@ export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Dat
     for (const name of extraGroups) {
       if (!(name in next)) next[name] = carried(before[name] ?? {}, before[name]);
     }
-    // 站点不再提供的分组：key 留着（分组可能回来），标成 gone，
-    // 这样没有地方会列出或使用它。
+    // 已移除的分组标为 gone，保留 key，但不再列模型或用于推理。
     for (const [name, old] of Object.entries(before)) {
       if (name in next) continue;
       next[name] = { ...old, problem: "gone" };
@@ -234,11 +201,10 @@ export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Dat
   next = accountGroups(base, next, { siteGroups, tokens }, specialHosts);
   const siteNames = Object.keys(next);
 
-  // 没有 key 的分组：先看站点已有的 token，允许创建时再建新的。
+  // 先复用已有 token，允许自动创建时再补建缺少的 key。
   let needKeys = sortGroups(siteNames.filter((g) => !next[g]?.key && !next[g]?.tried && next[g]?.problem !== "gone"));
   if (needKeys.length) {
-    // 通用站点到这一步才读 token 列表，行为和以前一样；特化站点上面
-    // 已经为了分组读过了，直接用。
+    // 复用上面已读取的 token 列表，通用站点此时才按需读取。
     if (!tokens) {
       tokens = (await inTime(readTokenList({ base, token, userId, fetchImpl, specialHosts }).catch(() => []))) ?? [];
     }
@@ -266,8 +232,7 @@ export async function syncAccount(md, { fetchImpl, autoCreate = false, now = Dat
     }
   }
 
-  // 账号持有的每个 key 都校验一遍：被拒的等于没有，
-  // 把它说出来，用户才会去换。
+  // 校验现有 key；明确失败时标为 refused，连接失败保留原状态。
   await inTime(
     Promise.all(
       sortGroups(Object.keys(next))
@@ -297,11 +262,8 @@ function same(a, b) {
 }
 
 /**
- * 站点表里的一行，带上账号原来那条 key 和它的判定。
- *
- * 问题是针对「站点手里的那个 key」的，不是针对分组：只要还持有当初
- * 被判定的那个 key，就保留这个判定；gone 例外，站点这次仍然提供这个
- * 分组，旧判定已经过时。
+ * 合并站点信息与原 key 的状态。
+ * 保留原 key 对应的问题；分组重新出现时清除过时的 gone 标记。
  */
 function carried(info, old = {}) {
   const entry = {};

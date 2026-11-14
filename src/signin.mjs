@@ -1,16 +1,5 @@
-// 登录：用户输入站点地址和访问令牌之后发生的事。
-//
-// New API 把凭据分成两种：后台的访问令牌（/api/* 的权限）和各分组的 API key
-// （推理请求带的那个 `sk-...`）。这个钩子把两者都收上来：
-//   - 令牌，用来认账号、读余额、签到；
-//   - 它能找到或 reveal 出来的每个分组 key；
-//   - 然后逐个分组问还缺的那些，一个分组一个问题。
-//
-// 这些问题是 Magpie 的 `ask(inputs)` 钩子：它可以在两次提问之间去查询，
-// 所以能先从站点读出分组，再按名字逐个问，而不是让人在一个文本框里拼。
-//
-// 管理接口关着不会让登录失败：/api/pricing 只对管理员开放的站点照样能登录，
-// 模型从 /v1/models 拿。只有访问令牌本身被拒才算失败。
+// 登录问答与账号生成。访问令牌用于管理接口，各分组 API key 用于推理。
+// 先读取账号、分组和已有 token，再创建或询问缺少的 key。
 
 import {
   getStatus,
@@ -32,18 +21,18 @@ import { TtlCache, cacheKey, groupsOf, knownAccounts, savedAccount } from "./sta
 import { checkKey, createKey } from "./sync.mjs";
 import { accountGroups, groupsFromTokens, readSiteGroups, readTokenList } from "./sites.mjs";
 import { createdIn, forgetLogin, loginKey, markAsked, wasAsked } from "./session.mjs";
-import { t } from "./i18n.mjs";
+import { languageOf, t, words } from "./i18n.mjs";
 
 const PROVIDER = "newapi";
 
-/** 校验站点地址这一问，按 Magpie 的 prompt 约定：返回错误消息或不返回。 */
+/** 校验地址；按 Magpie 的约定返回错误文案，合法时返回 undefined。 */
 export function validateBase(value) {
   const base = normalizeBase(value);
   if (!base) return t("Enter an http(s) URL, e.g. https://newapi.example.com");
   return undefined;
 }
 
-/** 访问令牌这一问：JWT 或不透明令牌，绝不是 sk- 开头的推理 key。 */
+/** 访问令牌可以是 JWT 或不透明字符串，不接受 sk- 开头的推理 key。 */
 export function validateAccessToken(value) {
   const s = String(value ?? "").trim();
   if (!s) return t("Enter the site's access token (not an sk- API key)");
@@ -51,7 +40,7 @@ export function validateAccessToken(value) {
   return undefined;
 }
 
-/** 所有还能用于推理的 token，按它服务的分组归类。 */
+/** 将可用 token 按分组归类。 */
 export function tokensByGroup(tokens, defaultGroupName) {
   const out = {};
   for (const t of tokens) {
@@ -62,23 +51,22 @@ export function tokensByGroup(tokens, defaultGroupName) {
   return out;
 }
 
-// 提问是一次调用问一个，每次都要站点分组：没有这层缓存，
-// 三个分组缺失的登录会把六个端点读四遍。
+// 多轮问答复用查询结果，避免每次提问都重新读取站点。
 const surveys = new TtlCache(60_000);
 
-/** 最初几次调用查到的东西：提问和最终结果都用它。 */
+/** 查询登录所需的信息。失败提示保存文案键，使用时再翻译，避免缓存旧语言。 */
 async function surveyOnce(inputs, fetchImpl, specialHosts) {
   const base = normalizeBase(inputs?.baseURL);
   const token = String(inputs?.accessToken ?? "").trim();
   const userId = String(inputs?.userId ?? "").trim();
-  if (!base) return { failed: t("Enter an http(s) URL, e.g. https://newapi.example.com") };
-  if (!token) return { failed: t("Enter the site's access token (not an sk- API key)") };
+  if (!base) return { failed: "Enter an http(s) URL, e.g. https://newapi.example.com" };
+  if (!token) return { failed: "Enter the site's access token (not an sk- API key)" };
 
   let status = null;
   try {
     status = await getStatus(base, { fetchImpl, timeout: 8000 });
   } catch {
-    // 状态只是装饰：站点不返回它也能用
+    // 状态接口只提供显示设置，不影响凭据校验。
   }
 
   let self;
@@ -89,14 +77,12 @@ async function surveyOnce(inputs, fetchImpl, specialHosts) {
     if (isAuthError(e)) {
       return {
         failed: userId
-          ? t("The site refused the access token ({why}). Check the token, and the user id.", { why: describe(e) })
-          : t("The site refused the access token ({why}). Older New API needs your user id — fill the User id field.", {
-              why: describe(e),
-            }),
+          ? "The site refused the access token ({why}). Check the token, and the user id."
+          : "The site refused the access token ({why}). Older New API needs your user id — fill the User id field.",
+        vars: { why: describe(e) },
       };
     }
-    // 网络抖动不能让登录白填：保住用户敲的内容，让下一次列举去报错。
-    // 完全连不上的站点是另一回事：关于令牌什么都没验证到。
+    // 暂时无法读取用户信息时保留输入；若完全无法连接且没有 key，最终登录会失败。
     unreachable = e?.status === 0;
     self = { id: Number(userId) || 0, username: "", group: "", quota: 0, usedQuota: 0, requestCount: 0 };
   }
@@ -108,8 +94,7 @@ async function surveyOnce(inputs, fetchImpl, specialHosts) {
   ]);
 
   const byGroup = tokensByGroup(tokens, self.group);
-  // 列表里的 key 有时就是明文（老版本、或站点没开掩码），那就不用再 reveal。
-  // 掩码或空着才值得再问一次。
+  // 列表中的明文 key 可直接使用；只有掩码或空 key 才需要 reveal。
   const wantReveal = [];
   const plain = new Map();
   for (const [group, list] of Object.entries(byGroup)) {
@@ -128,7 +113,7 @@ async function surveyOnce(inputs, fetchImpl, specialHosts) {
     }
   }
 
-  // 每个分组最新的一条可用 token：明文的直接用，掩码的用 reveal 的结果。
+  // 每组选择 ID 最大的可用 token，使用明文或 reveal 返回的 key。
   const fromTokens = {};
   for (const [group, list] of Object.entries(byGroup)) {
     if (plain.has(group)) {
@@ -140,9 +125,7 @@ async function surveyOnce(inputs, fetchImpl, specialHosts) {
     if (key) fromTokens[group] = key;
   }
 
-  // 特化站点：token 认领、而站点分组表里没有的分组。
-  // 聚合 token 服务 A,B 而分组表只公开 B 时，A 也得进账号，否则它
-  // 永远拿不到 key。通用站点这一项是空的（见 sites.mjs）。
+  // 部分站点的聚合 token 支持未公开在分组表中的分组，也需加入账号。
   for (const group of groupsFromTokens(base, tokens, specialHosts)) {
     if (!(group in groups)) groups[group] = { ratio: 0, desc: "" };
   }
@@ -150,12 +133,12 @@ async function surveyOnce(inputs, fetchImpl, specialHosts) {
   return { base, token, userId, status, self, unreachable, groups, pricing, tokens, revealed, byGroup, fromTokens };
 }
 
-/** 一个分组里最新的一条可用 token（id 大的）。 */
+/** 按 ID 降序选择一个 token；传入列表已过滤不可用项。 */
 function newestToken(list) {
   return [...list].sort((a, b) => b.id - a.id)[0];
 }
 
-/** survey 的结果按它的输入缓存一分钟。 */
+/** 按站点、令牌和用户 ID 缓存查询结果一分钟。 */
 function survey(inputs, fetchImpl, specialHosts) {
   const base = normalizeBase(inputs?.baseURL);
   const token = String(inputs?.accessToken ?? "").trim();
@@ -164,10 +147,7 @@ function survey(inputs, fetchImpl, specialHosts) {
   return surveys.getOr(key, 60_000, () => surveyOnce(inputs, fetchImpl, specialHosts));
 }
 
-/**
- * 这次登录到目前为止拿到的 key，一张「分组 → key」的表：
- * 站点给的、创建步骤建的、用户贴的，以及——选中已有账号时——它本来持有的。
- */
+/** 合并站点 token、已有账号、本次创建和手填的分组 key。 */
 export function keysSoFar(found, inputs, picked, { specialHosts } = {}) {
   const out = { ...found.fromTokens };
 
@@ -185,7 +165,7 @@ export function keysSoFar(found, inputs, picked, { specialHosts } = {}) {
     if (group && k && !isMaskedKey(k)) pasted[group] = k;
   }
 
-  // 后面的来源覆盖前面的：手填的 key 胜过站点给的。
+  // 后面的来源覆盖前面的来源，用户手填的 key 优先级最高。
   for (const src of [fromPick, createdIn(loginKey(inputs, found.base)), pasted]) {
     for (const [group, key] of Object.entries(src)) {
       if (key) out[group] = key;
@@ -196,19 +176,15 @@ export function keysSoFar(found, inputs, picked, { specialHosts } = {}) {
   return Object.fromEntries(Object.entries(effective).filter(([, g]) => g.key).map(([group, g]) => [group, pasted[group] || g.key]));
 }
 
-/** 站点提供、还缺 key 的分组，按提问顺序。 */
+/** 按稳定顺序返回站点已提供但尚无 key 的分组。 */
 function pendingGroupsOf(found, keys) {
   return sortGroups(Object.keys(found.groups ?? {}).filter((g) => !keys[g]));
 }
 
-/**
- * 开头几问之后的问题，Magpie 一次问一个。
- * 每个缺 key 的分组各占一个输入框，标题就是分组名；已回答的问题会传回来，
- * 所以再问一次就是问下一个。
- */
+/** 按当前答案生成下一问；缺少的分组 key 逐组询问，全部完成后返回 null。 */
 export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts } = {}) {
-  // Magpie 已经有的账号不需要凭记忆重敲令牌：第一问就把本插件登录过的站点
-  // 列出来，选中一个就等于回答了站点地址、令牌、user id 和标识。
+  languageOf(directory);
+  // 选择已有账号可复用其地址、令牌、用户 ID 和站点标识。
   inputs = resolvePick(inputs, directory);
   if (!inputs?.baseURL && inputs?.pick === undefined) {
     const known = knownAccounts(directory);
@@ -216,20 +192,20 @@ export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts 
       return {
         type: "select",
         key: "pick",
-        message: t("Which account? Picking one reuses the access token Magpie already has."),
+        ...words("message", "Which account? Picking one reuses the access token Magpie already has."),
         options: [
           ...known.map((a) => ({
             label: `${a.accountId} — ${a.base.replace(/^https?:\/\//, "")}`,
             value: a.key,
             hint: `${a.groups.length}`,
           })),
-          { label: t("Another site (paste its access token)"), value: NEW_SITE },
+          { ...words("label", "Another site (paste its access token)"), value: NEW_SITE },
         ],
       };
     }
   }
 
-  // 开头几问不需要查询。
+  // 基本信息填写完毕后才查询站点。
   if (!inputs?.baseURL) return prompt("baseURL");
   if (!inputs?.accessToken) return prompt("accessToken");
   if (inputs?.userId === undefined) return prompt("userId");
@@ -237,8 +213,14 @@ export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts 
 
   const found = await survey(inputs, fetchImpl, specialHosts);
   if (found.failed) {
-    // 令牌不行：再问一遍，别继续问那些没有令牌根本答不了的问题。
-    return { ...prompt("accessToken"), message: `${found.failed}\n${t("Access token")}` };
+    // 凭据校验失败时重新询问访问令牌。
+    const failure = words("message", found.failed, found.vars);
+    const title = words("message", "Access token");
+    return {
+      ...prompt("accessToken"),
+      message: `${failure.message}\n${title.message}`,
+      messages: Object.fromEntries(Object.entries(failure.messages).map(([lang, text]) => [lang, `${text}\n${title.messages[lang]}`])),
+    };
   }
 
   const picked = knownAccounts(directory).find((a) => a.key === inputs?.pick);
@@ -246,27 +228,27 @@ export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts 
   let pending = pendingGroupsOf(found, keys);
   const autoCreate = inputs?.autoCreate;
 
-  // 先试创建：站点自己建的 token 不用人打字，
-  // 只有它给不出来的才该让人手填。
+  // 先询问是否创建缺少的 token，再处理需要手填的 key。
   if (pending.length && autoCreate === undefined) {
     const names = pending.join(", ");
     return {
       type: "select",
       key: "autoCreate",
-      message:
+      ...words(
+        "message",
         pending.length === 1
-          ? t("{n} group without a key ({names}). Let the site create one for each?", { n: 1, names })
-          : t("{n} groups without a key ({names}). Let the site create one for each?", { n: pending.length, names }),
+          ? "{n} group without a key ({names}). Let the site create one for each?"
+          : "{n} groups without a key ({names}). Let the site create one for each?",
+        { n: pending.length, names },
+      ),
       options: [
-        { label: t("Yes, create a token for each"), value: "yes" },
-        { label: t("No, I will paste them"), value: "no" },
+        { ...words("label", "Yes, create a token for each"), value: "yes" },
+        { ...words("label", "No, I will paste them"), value: "no" },
       ],
     };
   }
 
-  // 每个分组只向站点要一次，要没要到都记在会话里（不写进 inputs）。
-  // 建好的 key 立刻算进「已有」，所以不再多问一个「要接着填吗」，
-  // 直接问仍然缺的那些。
+  // 会话记录每组的创建尝试，包括失败，避免多轮问答重复创建 token。
   const session = loginKey(inputs, found.base);
   let left = pending;
   if (pending.length && autoCreate === "yes") {
@@ -287,15 +269,13 @@ export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts 
     left = pending.filter((g) => !keys[g] && !createdIn(session)[g]);
   }
 
-  // 站点给不出来的，逐个分组问。回答存在 groupkey:<分组> 下，
-  // 已经问过的分组不会再问。
+  // 未回答的分组逐个询问，答案使用 groupkey:<分组> 作为键。
   if (left.length) {
     for (const group of left) {
       const at = inputKey(group);
       if (typeof inputs?.[at] === "string") continue;
 
-      // 之前某轮填的 key 先校验再问下一题：只有站点能说它行不行，
-      // 被拒的就再问一次，而不是带进账号里。
+      // 进入下一问前校验已填写的 key；明确被拒时要求重新填写。
       for (const [key, value] of Object.entries(inputs ?? {})) {
         if (!key.startsWith("groupkey:") || !value) continue;
         const forGroup = key.slice("groupkey:".length);
@@ -304,7 +284,7 @@ export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts 
         return {
           type: "password",
           key,
-          message: t('API key for group "{group}" — the site refused it', { group: forGroup }),
+          ...words("message", 'API key for group "{group}" — the site refused it', { group: forGroup }),
           placeholder: t("paste another key, or leave empty to skip this group"),
         };
       }
@@ -312,7 +292,7 @@ export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts 
       return {
         type: "password",
         key: at,
-        message: t('API key for group "{group}"', { group }),
+        ...words("message", 'API key for group "{group}"', { group }),
         placeholder: t("sk-... (leave empty to skip this group)"),
       };
     }
@@ -321,52 +301,50 @@ export async function nextQuestion(inputs, { directory, fetchImpl, specialHosts 
   return null;
 }
 
+// 这里只保存原文；提问时再翻译，避免模块导入早于语言设置读取。
 const FIRST_PROMPTS = {
   baseURL: {
     type: "text",
     key: "baseURL",
-    message: t("New API base URL"),
+    message: "New API base URL",
     placeholder: "https://newapi.example.com",
     validate: validateBase,
   },
   accessToken: {
     type: "password",
     key: "accessToken",
-    message: t("Access token"),
-    placeholder: t("Enter the site's access token (not an sk- API key)"),
+    message: "Access token",
+    placeholder: "Enter the site's access token (not an sk- API key)",
     validate: validateAccessToken,
   },
   userId: {
     type: "text",
     key: "userId",
-    message: t("User id (old New API only; leave empty)"),
+    message: "User id (old New API only; leave empty)",
     placeholder: "1",
   },
   siteLabel: {
     type: "text",
     key: "siteLabel",
-    message: t("Site label (the model prefix; empty uses the host)"),
+    message: "Site label (the model prefix; empty uses the host)",
     placeholder: "example",
   },
 };
 
 function prompt(key) {
-  return { ...FIRST_PROMPTS[key] };
+  const p = FIRST_PROMPTS[key];
+  return { ...p, ...words("message", p.message), placeholder: t(p.placeholder) };
 }
 
-/** 某个分组手填的 key 存在哪个输入键下。只用于这一次问答，不写进账号。 */
+/** 本次问答中分组 key 的输入键，不作为账号字段保存。 */
 export function inputKey(group) {
   return `groupkey:${group}`;
 }
 
-/** 表示「这个插件还没登录过的站点」的那个选择值。 */
+/** 账号选择器中“新增站点”的选项值。 */
 export const NEW_SITE = "__new__";
 
-/**
- * 选中一个已有账号时它给出的答案：站点地址、令牌、标识，
- * 就按 Magpie 保存的那份。用户自己敲的答案优先，
- * 所以选中的账号也能指向另一个令牌。
- */
+/** 用已有账号补全未填写的答案，用户输入优先。 */
 export function resolvePick(inputs, directory) {
   const pick = inputs?.pick;
   if (!pick || pick === NEW_SITE) return inputs;
@@ -381,14 +359,12 @@ export function resolvePick(inputs, directory) {
   };
 }
 
-/**
- * 完整的登录。`directory` 是 Magpie 的配置目录，
- * 已保存的账号就是从这里读的。
- */
+/** 完成凭据校验并生成账号；directory 是 Magpie 的配置目录。 */
 export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } = {}) {
+  languageOf(directory);
   const inputs = resolvePick(rawInputs, directory);
   const found = await survey(inputs, fetchImpl, specialHosts);
-  if (found.failed) return { type: "failed", error: found.failed };
+  if (found.failed) return { type: "failed", error: t(found.failed, found.vars) };
   const { base, token, userId, status, self, unreachable, groups, pricing, tokens } = found;
 
   const label = cleanLabel(inputs?.siteLabel, hostOf(base));
@@ -398,8 +374,7 @@ export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } =
   const keys = keysSoFar(found, inputs, picked, { specialHosts });
   const had = accountGroups(base, picked ? groupsOf(picked.metadata) : {}, { siteGroups: groups }, specialHosts);
 
-  // 站点认识的分组，加上选中的账号有、但这一轮没看到的
-  // （站点的某个接口可能关着）。
+  // 合并站点分组与已有账号分组，避免接口暂不可用时丢失已保存的 key。
   const known = new Set([
     ...Object.keys(groups ?? {}),
     ...Object.keys(keys),
@@ -407,11 +382,9 @@ export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } =
   ]);
   const siteGroups = [...known];
 
-  // 没走问答就直接答 yes 的调用方（命令行、服务器）在这里创建。
   const session = loginKey(inputs, base);
   if (inputs?.autoCreate === "yes") {
-    // 问答里已经要过的分组不再要第二次。没走过问答的调用方（命令行、
-    // 服务器）在这里补上；要没要到都记进会话，免得 authorize 再建一轮。
+    // 直接调用 authorize 时也可创建 token；问答阶段已尝试过的分组跳过。
     const todo = sortGroups(siteGroups.filter((g) => !keys[g] && !wasAsked(session, g)));
     for (const group of todo) {
       const key = await createKey({ base, token, userId, label, group, tokens, fetchImpl, specialHosts }).catch(() => undefined);
@@ -420,7 +393,7 @@ export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } =
     }
   }
 
-  // 什么都连不上、也没填任何 key：这不算登录成功。
+  // 无法连接站点且没有可用 key 时，不能确认账号可用。
   if (unreachable && !Object.keys(keys).length) {
     return {
       type: "failed",
@@ -428,8 +401,7 @@ export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } =
     };
   }
 
-  // 账号就一张表：站点提供的每个分组，带倍率、key，
-  // 以及（如果有）key 的问题。
+  // 每个分组保存倍率、描述、key 和必要的问题状态。
   const groupsMap = {};
   for (const name of sortGroups([...siteGroups, ...Object.keys(keys)])) {
     const info = groups?.[name] ?? {};
@@ -439,13 +411,11 @@ export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } =
     const desc = String(info.desc ?? had[name]?.desc ?? "");
     if (desc) entry.desc = desc;
     if (keys[name]) entry.key = keys[name];
-    // 选中的账号原来那条 key 就是之前被拒的那条：这次登录给了它一次机会，
-    // 于是判定保留到下一次同步再校验。
+    // 没有新 key 时保留已有的问题状态，交给后续同步重新校验。
     else if (had[name]?.problem) entry.problem = had[name].problem;
     groupsMap[name] = entry;
   }
 
-  // 这次登录结束，会话记录没用了。
   forgetLogin(loginKey(inputs, base));
 
   return {
@@ -453,7 +423,7 @@ export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } =
     key: token,
     metadata: interviewKeysCleared({
       accountId,
-      email: accountId, // host.js's whoOf() 用它认账号
+      email: accountId, // 宿主的 whoOf() 使用此字段识别账号。
       baseURL: base,
       userId: self.id || Number(userId) || undefined,
       username: self.username || "",
@@ -480,12 +450,8 @@ export async function signIn(rawInputs, { directory, fetchImpl, specialHosts } =
 }
 
 /**
- * 把只用于问答的键从 metadata 里抹掉。
- *
- * Magpie 的 save() 是 `{...inputs, ...result.metadata}`：问答的答案会原样
- * 留在账号 metadata 里，包括访问令牌（它已经在 auth.key 里了，不该再存一份）、
- * 选中的账号、创建开关，以及每个 `groupkey:<分组>`。
- * 置成 undefined 之后 JSON 序列化就不会写出来。
+ * 清除只用于问答的字段，兼容会将输入合并到 metadata 的宿主版本。
+ * 置为 undefined 后不会写入 JSON，避免重复保存访问令牌和分组 key。
  */
 function interviewKeysCleared(metadata, inputs) {
   const out = { ...metadata };
@@ -496,13 +462,12 @@ function interviewKeysCleared(metadata, inputs) {
   return out;
 }
 
-/** 只用于问答、不该留在账号里的键。 */
+/** 只用于问答的字段。 */
 const INTERVIEW_KEYS = ["accessToken", "pick", "autoCreate"];
-
 
 function describe(e) {
   const message = String(e?.message ?? e ?? "").trim();
-  return message.length > 160 ? `${message.slice(0, 160)}…` : message || "no reason given";
+  return message.length > 160 ? `${message.slice(0, 160)}…` : message || t("no reason given");
 }
 
 export { PROVIDER };

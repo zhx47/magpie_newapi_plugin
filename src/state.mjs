@@ -1,23 +1,6 @@
-// 账号状态只放在一个地方：Magpie 的账号 metadata。
-//
-// 一个 New API 账号就是一个站点（baseURL + 访问令牌）加它提供的那些分组。
-// 每个分组最多有一个 key、最多有一个问题，所以一张表就够了：
-//
-//   metadata.groups = {
-//     "default": { ratio: 1,   key: "sk-..." },
-//     "vip":     { ratio: 0.8, key: "sk-...", problem: "refused" },
-//     "staged":  { ratio: 1,   tried: true },        // 要过 key 但要不到
-//   }
-//
-//   ratio    站点给的分组倍率（给了才有）
-//   desc     站点给的描述（给了才有）
-//   key      该分组的 key，站点有多条时取最新一条
-//   problem  key 为什么不能用："refused"（站点拒绝）
-//            或 "gone"（站点不再提供这个分组）
-//   tried    向站点要过 key 但要不到，不要再建第二个
-//
-// 磁盘上没有第二份：重新登录时从 Magpie 的 plugin-auth.json 读账号，
-// metadata 本来就存在那里。
+// 账号状态保存在 Magpie 的 metadata 中，插件不另存账号文件。
+// groups 按分组保存 ratio、desc、key、problem（refused / gone）和 tried。
+// 每组保留一个 key；tried 表示已尝试创建但未取得 key，避免重复创建。
 
 import fs from "node:fs";
 import path from "node:path";
@@ -27,7 +10,7 @@ import { hashKey, isMaskedKey, normalizeApiKey, normalizeBase, sortGroups } from
 const TTL_MS = 60_000;
 const MAX_ENTRIES = 64;
 
-/** 一个按字符串键的小型 TTL 缓存，最多 MAX_ENTRIES 条。 */
+/** 有容量上限的 TTL 缓存，按最近使用顺序淘汰条目。 */
 export class TtlCache {
   constructor(ttl = TTL_MS) {
     this.ttl = ttl;
@@ -41,7 +24,7 @@ export class TtlCache {
       this.map.delete(key);
       return undefined;
     }
-    // 删了再插，保持「最近用过」的顺序
+    // 重新插入以更新最近使用顺序。
     this.map.delete(key);
     this.map.set(key, hit);
     return hit.value;
@@ -65,10 +48,7 @@ export class TtlCache {
     this.map.clear();
   }
 
-  /**
-   * 命中就返回，否则算出来再存。失败（reject）不缓存，
-   * 空答案也不缓存：站点偶尔抽一下，不该在整个 TTL 里都显示成空。
-   */
+  /** 命中则返回，否则查询后缓存。失败、null、空数组和空字符串不缓存。 */
   async getOr(key, ttl, make) {
     const hit = this.get(key);
     if (hit !== undefined) return hit;
@@ -85,10 +65,10 @@ function isEmptyAnswer(value) {
   return false;
 }
 
-/** 模块级缓存：按站点、按 key 的哈希分区（从不按 key 本身）。 */
+/** 各类请求的内存缓存，凭据通过哈希参与分区。 */
 export const caches = {
   status: new TtlCache(10 * 60_000),
-  // 一个 key 在 /v1/models 上的判定，让每次列举只校验一次。
+  // 缓存 key 校验结果，减少登录、同步和模型读取之间的重复请求。
   keyCheck: new TtlCache(5 * 60_000),
   pricing: new TtlCache(TTL_MS),
   modelList: new TtlCache(TTL_MS),
@@ -96,18 +76,16 @@ export const caches = {
   usage: new TtlCache(30_000),
 };
 
-/** 缓存项的键：站点，加必要时的 key 哈希。 */
+/** 按站点和调用方提供的分区字段生成缓存键。 */
 export function cacheKey(base, ...parts) {
   return [base, ...parts.map((p) => (typeof p === "string" && p.length > 24 ? hashKey(p) : String(p ?? "")))].join("|");
 }
 
-// ---- 请求可以用哪个 key ------------------------------------------------
+// 分组 key 与账号视图
 
 /**
- * 某个分组签请求能用的 key：就是它自己的 key，除非站点拒绝过它、
- * 或者站点已经不再提供这个分组。metadata 里每个分组只留一条 key，
- * 没有可轮换的东西：被拒的 key 不再重试，因为站点已经说不，
- * 再试一次只是白花一个请求。
+ * 返回分组当前可用于推理的 key 列表。
+ * 每组最多一个 key，存在问题标记时返回空列表。
  */
 export function keysToTry(groups, group) {
   const entry = groupsOf({ groups })[group];
@@ -120,7 +98,7 @@ export function nextKey(groups, group) {
   return groupsOf({ groups })[group]?.key ?? "";
 }
 
-/** metadata 里的分组表，去掉读不出来的东西。 */
+/** 归一化分组字段，过滤掩码 key 和无效属性。 */
 export function groupsOf(md) {
   const out = {};
   for (const [name, value] of Object.entries(md?.groups ?? {})) {
@@ -144,13 +122,13 @@ export function keyOf(md, group) {
   return groupsOf(md)[group]?.key ?? "";
 }
 
-/** 这个分组是否有站点没拒绝过的 key。 */
+/** 判断分组是否有无问题标记的 key。 */
 export function usable(md, group) {
   const g = groupsOf(md)[group];
   return !!g?.key && !g.problem;
 }
 
-/** 站点提供、但还没有 key 的分组，按稳定顺序。 */
+/** 按稳定顺序返回没有 key 且尚未尝试创建的分组。 */
 export function groupsMissing(md) {
   return sortGroups(
     Object.entries(groupsOf(md))
@@ -159,7 +137,7 @@ export function groupsMissing(md) {
   );
 }
 
-/** 所有需要用户处理的分组：没 key、key 被拒、或分组已消失。 */
+/** 返回带问题标记的分组，例如 key 被拒或分组已移除。 */
 export function groupsNeedingAttention(md) {
   return sortGroups(
     Object.entries(groupsOf(md))
@@ -168,13 +146,10 @@ export function groupsNeedingAttention(md) {
   );
 }
 
-/** default 在前，其余按字母（实现只有 util.mjs 里那一份）。 */
+/** 复用统一的分组排序：default 在前，其余按名称。 */
 export { sortGroups };
 
-/**
- * 账号的自包含视图：base、访问令牌、user id 摆成调用方要读的样子，
- * 免得每个调用方都去记令牌究竟在 `auth.key` 还是 `metadata` 里。
- */
+/** 统一读取账号的地址、访问令牌和用户 ID，兼容不同保存位置。 */
 export function accountOf(auth) {
   const md = auth?.metadata ?? {};
   return {
@@ -185,19 +160,13 @@ export function accountOf(auth) {
   };
 }
 
-/** accountOf，但把令牌塞回 metadata，给只接收 metadata 的辅助函数用。 */
+/** 将 accountOf 读取的访问令牌补入 metadata，供只接收 metadata 的函数使用。 */
 export function runtimeMd(auth) {
   const { md, base, token, userId } = accountOf(auth);
   return { ...md, baseURL: base, accessToken: token, userId };
 }
 
-/**
- * 插件已经有的账号，从 Magpie 的 plugin-auth.json 读：用户登录过几个站点
- * 就有几个。登录时可以把它们列出来，于是「重输一个 Magpie 还存着的
- * 访问令牌」不再是用户必须凭记忆做的事。
- *
- * `directory` 是 Magpie 的配置目录（插件的 `input.directory`）。
- */
+/** 从 Magpie 配置目录的 plugin-auth.json 读取本插件已有账号，供登录选择器复用。 */
 export function knownAccounts(directory) {
   if (!directory) return [];
   let all;
@@ -228,22 +197,13 @@ export function knownAccounts(directory) {
   return out.sort((a, b) => a.accountId.localeCompare(b.accountId));
 }
 
-/**
- * 已经存在的那个账号：同一个站点、同一个访问令牌。
- *
- * 用它把旧的分组表（尤其是手填的 key）带回来。用户没在账号选择器里
- * 点它，而是又填了一遍站点地址和令牌，说的仍是同一个账号——之前那条
- * 路径会把旧表整个丢掉，手填的 key 于是一次登录就没了。
- *
- * 站点地址和令牌都要对上：同一站点换了令牌，可能是另一个账号。
- */
+/** 按站点地址和访问令牌查找已有账号，保留之前保存的分组与手填 key。 */
 export function savedAccount(directory, base, token) {
   const site = normalizeBase(base);
   const tok = String(token ?? "");
   if (!site || !tok) return null;
   const mine = knownAccounts(directory).filter((a) => normalizeBase(a.base) === site && a.accessToken === tok);
   if (!mine.length) return null;
-  // 同一站点、同一令牌有多条（重复登录过）：取分组最多的那份，
-  // 它最可能是用户填过 key 的。
+  // 重复账号选择分组最多的一份，优先保留较完整的状态。
   return mine.reduce((best, a) => (a.groups.length > best.groups.length ? a : best));
 }

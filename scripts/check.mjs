@@ -1,5 +1,4 @@
-// 按 Magpie 的 host.js 加载方式检查一遍模块：只有一个插件函数、
-// Magpie 会调的那些钩子、以及它接受的选项键。
+// 检查 Magpie 插件入口、钩子和选项结构。
 import plugin from "../index.mjs";
 
 const problems = [];
@@ -28,8 +27,7 @@ if ((instance.auth.options ?? []).length > 16) problems.push("选项超过 16 �
 for (const m of instance.auth.methods ?? []) {
   if (m.type !== "api" && m.type !== "oauth") problems.push(`方式类型 ${m.type}`);
   if (m.placeholder && m.placeholder.length > 200) problems.push("placeholder 超过 200 字");
-  // 自己提问的 "api" 方式必须声明 keyless，否则 Magpie 会在问题之后再弹
-  // 自己的 API key 框，同一个密钥被问两遍。
+  // 此登录方式自行收集凭据，必须设置 keyless，避免宿主重复询问 API key。
   if (m.type === "api" && typeof m.ask === "function" && m.keyless !== true) {
     problems.push("用 ask() 的 api 方式必须 keyless，否则 key 会被问两遍");
   }
@@ -39,7 +37,7 @@ for (const m of instance.auth.methods ?? []) {
   }
 }
 
-// ask() 方式给出的每个问题都必须是 Magpie 画得出来的。
+// 检查动态问题是否符合 Magpie 的界面格式。
 function checkPrompt(p, what) {
   if (!p) return;
   if (!p.key) problems.push(`${what} 没有 key`);
@@ -50,8 +48,7 @@ function checkPrompt(p, what) {
   if (p.placeholder && p.placeholder.length > 200) problems.push(`${what} ${p.key} 的 placeholder 超过 200 字`);
 }
 
-// 像 Magpie 那样走一遍 ask() 方式：把前几个答案填上，
-// 逐个检查它交回来的问题。
+// 按登录顺序填写基本信息，检查每一轮返回的问题。
 const method = (instance.auth.methods ?? []).find((m) => typeof m.ask === "function");
 if (method) {
   const inputs = { baseURL: "https://newapi.example.com", accessToken: "not-a-real-token" };

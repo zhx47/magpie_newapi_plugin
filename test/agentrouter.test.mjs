@@ -16,7 +16,7 @@ function token(id, key, group = "default", extra = {}) {
   return { id, key, group, status: 1, unlimited_quota: true, expired_time: -1, ...extra };
 }
 
-// 所有请求都由 fetchImpl 接管，不连接真实的 AgentRouter。
+// fetchImpl 接管所有请求，不访问真实站点。
 function agentRouter(host = "agentrouter.org") {
   const prefix = `/test-${++sequence}`;
   const base = `https://${host}${prefix}`;
@@ -51,7 +51,7 @@ function agentRouter(host = "agentrouter.org") {
       return reply({ success: true, data: { id: 1, username: "alice", group: state.group } });
     }
     if (route === "/api/user/self/groups") {
-      // 故意返回多组：AgentRouter 不能把可选 token 分组当作当前用户组。
+      // 可选 token 分组表故意返回多个组，账号仍应使用当前用户组。
       return reply({ success: true, data: { default: 1, vip: 0.8, svip: 0.6 } });
     }
     if (route === "/api/pricing") return reply({ success: true, data: [] });
@@ -62,7 +62,7 @@ function agentRouter(host = "agentrouter.org") {
     }
     if (route === "/api/token/" && method === "POST") {
       state.created.push(body);
-      // 服务端忽略请求里的 group，返回 default；创建后也应该归到用户组。
+      // 服务端忽略创建时的 group，返回 default；适配器仍应归入当前用户组。
       state.tokens.unshift(token(100, "sk-created-agentrouter", "default"));
       return reply({ success: true });
     }

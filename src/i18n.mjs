@@ -1,24 +1,58 @@
-// 界面文案与语言。
-//
-// Magpie 把用户选的语言写在配置目录的 settings.json 里，字段 `lang`，
-// 取值是 system、en、zh、zh-TW、ja、de（internal/settings/settings.go 的 Langs）。
-// 插件的 input.directory 就是那个目录，所以这里直接读它。
-//
-// "system" 由 Magpie 的窗口按系统语言解析，插件拿不到浏览器语言，于是
-// 退回英文——和 Magpie 在系统语言无法识别时一样。
-//
-// 所有给用户看的字符串都要经过 t()：登录提问、用量卡片、错误消息。
-// 内部日志和代码注释不在此列。
+// 界面文案与语言选择。input.directory 是 Magpie 的配置目录。
+// 登录和选项提供多语言字段，由界面选择；用量、签到和错误按 settings.json 的 lang 翻译。
+// 插件拿不到系统界面语言，因此单一字符串在 system 模式下使用英文。
 
 import fs from "node:fs";
 import path from "node:path";
 
-/** Magpie 支持的语言，按它的顺序。 */
+/** 插件支持的语言，与 Magpie 一致。 */
 export const LANGS = ["en", "zh", "zh-TW", "ja", "de"];
 
-/** 一句话的五个版本。键是英文原文，值按 LANGS 排列。 */
+/** 英文原文作为键，其他语言按语言代码保存；英文直接使用键本身。 */
 const STRINGS = {
-  // ---- 登录提问 ----
+  "the site asks for a Turnstile token": {
+    zh: "站点要求 Turnstile 验证令牌",
+    "zh-TW": "站點要求 Turnstile 驗證權杖",
+    ja: "サイトが Turnstile トークンを要求しています",
+    de: "Die Seite verlangt ein Turnstile-Token",
+  },
+  "the site asks for a Cloudflare challenge": {
+    zh: "站点要求完成 Cloudflare 质询",
+    "zh-TW": "站點要求完成 Cloudflare 質詢",
+    ja: "サイトが Cloudflare チャレンジを要求しています",
+    de: "Die Seite verlangt eine Cloudflare-Prüfung",
+  },
+  "New API access token": {
+    zh: "New API 访问令牌",
+    "zh-TW": "New API 存取權杖",
+    ja: "New API アクセストークン",
+    de: "New API Zugriffstoken",
+  },
+  "The site refused the access token: {why}": {
+    zh: "站点拒绝了访问令牌：{why}",
+    "zh-TW": "站點拒絕了存取權杖：{why}",
+    ja: "サイトがアクセストークンを拒否しました: {why}",
+    de: "Die Seite hat das Zugriffstoken abgelehnt: {why}",
+  },
+  "unknown error": {
+    zh: "未知错误",
+    "zh-TW": "未知錯誤",
+    ja: "不明なエラー",
+    de: "Unbekannter Fehler",
+  },
+  "no reason given": {
+    zh: "未提供原因",
+    "zh-TW": "未提供原因",
+    ja: "理由が示されていません",
+    de: "Kein Grund angegeben",
+  },
+  "the site answered no check-in state": {
+    zh: "站点未返回签到状态",
+    "zh-TW": "站點未傳回簽到狀態",
+    ja: "サイトからチェックイン状態が返されませんでした",
+    de: "Die Seite hat keinen Check-in-Status zurückgegeben",
+  },
+  // 登录提问
   "Which account? Picking one reuses the access token Magpie already has.": {
     zh: "哪个账号？选中一个会复用 Magpie 已保存的访问令牌。",
     "zh-TW": "哪個帳號？選中一個會沿用 Magpie 已儲存的存取權杖。",
@@ -104,7 +138,7 @@ const STRINGS = {
     de: "Anderen Schlüssel einfügen oder leer lassen, um die Gruppe zu überspringen",
   },
 
-  // ---- 登录校验 ----
+  // 登录校验
   "Enter an http(s) URL, e.g. https://newapi.example.com": {
     zh: "请输入 http(s) 地址，例如 https://newapi.example.com",
     "zh-TW": "請輸入 http(s) 位址，例如 https://newapi.example.com",
@@ -142,7 +176,7 @@ const STRINGS = {
     de: "{base} ist nicht erreichbar. URL und Netzwerk prüfen und erneut anmelden.",
   },
 
-  // ---- 用量卡片 ----
+  // 用量卡片
   "Balance": {
     zh: "余额",
     "zh-TW": "餘額",
@@ -186,7 +220,7 @@ const STRINGS = {
     de: "– erneut anmelden, um es zu beheben",
   },
 
-  // ---- 签到 ----
+  // 签到
   "The site's proof of work did not finish in time. Check in on its website.": {
     zh: "站点的计算题没能在限定时间内算完。请到它的网站签到。",
     "zh-TW": "站點的計算題沒能在限定時間內算完。請到它的網站簽到。",
@@ -254,7 +288,7 @@ const STRINGS = {
     de: "Nicht angemeldet",
   },
 
-  // ---- 供应商选项 ----
+  // 供应商选项
   "Create missing group keys": {
     zh: "为缺失的分组自动创建 key",
     "zh-TW": "為缺失的分組自動建立 key",
@@ -341,7 +375,7 @@ const STRINGS = {
     de: "Die Gruppen der Seite konnten nicht gelesen werden",
   },
 
-  // ---- 请求转发 ----
+  // 请求转发
   "New API: the request URL is not valid": {
     zh: "New API：请求地址无效",
     "zh-TW": "New API：請求位址無效",
@@ -368,14 +402,12 @@ const STRINGS = {
   },
 };
 
-/** 当前语言：读 settings.json 的 lang，system 或无法识别时用英文。 */
+/** 当前单一字符串使用的语言。 */
 let current = "en";
-let loaded = false;
 
-/** 读一次 Magpie 的设置，取语言。插件目录就是 Magpie 的配置目录。 */
+/** 读取 Magpie 的语言设置。每次调用都会重读，以支持运行中修改语言。 */
 export function languageOf(directory) {
-  if (loaded || !directory) return current;
-  loaded = true;
+  if (!directory) return current;
   try {
     const s = JSON.parse(fs.readFileSync(path.join(directory, "settings.json"), "utf8"));
     current = normalizeLang(s?.lang);
@@ -385,11 +417,11 @@ export function languageOf(directory) {
   return current;
 }
 
-/** 把 Magpie 的 lang 值折成插件支持的几种。 */
+/** 将地区语言代码归一化为支持的语言；system 和未知值使用英文。 */
 export function normalizeLang(lang) {
-  const l = String(lang ?? "").trim();
+  const l = String(lang ?? "").trim().toLowerCase();
   if (!l || l === "system") return "en";
-  if (LANGS.includes(l)) return l;
+  if (l === "en") return l;
   if (/^zh-(tw|hk|mo|hant)/i.test(l)) return "zh-TW";
   if (/^zh/i.test(l)) return "zh";
   if (/^ja/i.test(l)) return "ja";
@@ -397,36 +429,43 @@ export function normalizeLang(lang) {
   return "en";
 }
 
-/** 当前语言，供测试与诊断。 */
+/** 返回当前语言，供测试和诊断使用。 */
 export function locale() {
   return current;
 }
 
-/** 测试用：直接指定语言，跳过 settings.json。 */
+/** 直接设置语言，供测试或没有 Magpie 配置目录的调用方使用。 */
 export function setLocale(lang) {
   current = normalizeLang(lang);
-  loaded = true;
 }
 
-/**
- * 一条文案。`vars` 里的值填进 {name}。
- * 没有译文的句子按英文原样返回，绝不返回 undefined。
- */
+/** 按当前语言翻译，并用 vars 替换 {name}；缺少翻译时返回原文。 */
 export function t(s, vars) {
-  const row = STRINGS[s];
-  let out = row?.[current] ?? s;
+  return translate(s, current, vars);
+}
+
+function translate(s, lang, vars) {
+  let out = STRINGS[s]?.[lang] ?? s;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) out = out.split(`{${k}}`).join(String(v));
   }
   return out;
 }
 
-/** 所有译文句子的英文键，测试用：确认每种语言都有每一条。 */
+/** 同时返回当前文案和 Magpie 支持的多语言字段，如 label / labels。 */
+export function words(field, s, vars) {
+  return {
+    [field]: t(s, vars),
+    [`${field}s`]: Object.fromEntries(LANGS.map((lang) => [lang, translate(s, lang, vars)])),
+  };
+}
+
+/** 返回文案键，供测试检查翻译覆盖情况。 */
 export function stringKeys() {
   return Object.keys(STRINGS);
 }
 
-/** 某种语言的整张表，测试用。 */
+/** 返回指定语言的全部文案。 */
 export function stringsOf(lang) {
   const l = normalizeLang(lang);
   const out = {};

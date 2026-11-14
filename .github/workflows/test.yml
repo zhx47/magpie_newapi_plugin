@@ -14,5 +14,5 @@ jobs:
           node-version: 20
       - run: npm test
       - run: npm run check
-      # Fails when a credential or a real site slips into a tracked file.
+      # 检查凭据特征及本地配置中的真实值是否泄露到项目文件。
       - run: npm run scan

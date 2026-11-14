@@ -1,23 +1,13 @@
-// 共用的小工具：URL 归一化、哈希、key 掩码、额度换算。
-// 这里不发网络请求，全是纯函数，方便测试。
+// 共用工具：地址与 key 处理、缓存哈希、额度换算及带超时的 fetch。
 
-/**
- * 所有请求用的 User-Agent。
- *
- * 有些 New API 站点按 UA 放行：只让 Codex CLI 过，别的都当机器人。
- * 这里统一报 Codex CLI 的 UA（`codex_cli_rs/<version> (<os>; <arch>) <terminal>`），
- * 管理接口（登录、分组、令牌、签到）和推理转发都用它——两者报不同的 UA
- * 反而更显眼。
- *
- * 用户不必配置，也没有开关：站点认那个 UA，插件就得报那个。
- */
+/** 管理和推理请求统一使用 Codex CLI 格式的 User-Agent，兼容按 UA 过滤请求的站点。 */
 export const USER_AGENT = "codex_cli_rs/0.146.1 (Ubuntu 22.4.0; x86_64) WindowsTerminal";
 
-/** 把 New API 站点地址归一化成「协议 + 主机（+ 可选子路径）」，去掉末尾斜杠。 */
+/** 归一化站点地址，保留可选代理子路径，去掉末尾斜杠。 */
 export function normalizeBase(input) {
   let s = String(input ?? "").trim();
   if (!s) return "";
-  // 没写协议的主机补 https；写了别的协议就拒绝，不要硬改成 https。
+  // 没有协议时补 https；显式指定的其他协议不接受。
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
     if (!/^https?:\/\//i.test(s)) return "";
   } else {
@@ -31,8 +21,7 @@ export function normalizeBase(input) {
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return "";
   if (!u.host) return ""; 
-  // /v1、/v1beta、/api 是接口前缀，不是站点根：去掉它们，
-  // 同一个站点无论怎么写都落到同一个账号上。
+  // 去掉末尾的接口前缀，统一站点根地址。
   let path = u.pathname.replace(/\/+$/, "");
   path = path.replace(/\/(v1beta|v1|api)$/i, "");
   u.hash = "";
@@ -40,7 +29,7 @@ export function normalizeBase(input) {
   return `${u.protocol}//${u.host}${path}`;
 }
 
-/** 归一化地址里的主机，用作默认的站点标识。 */
+/** 使用主机名作为默认站点标识。 */
 export function hostOf(base) {
   try {
     return new URL(base).host;
@@ -49,7 +38,7 @@ export function hostOf(base) {
   }
 }
 
-/** 能安全放进模型 ID 的站点标识：不留空格和斜杠。 */
+/** 清理站点标识中的空格和斜杠，使其可用于模型 ID。 */
 export function cleanLabel(input, fallback = "") {
   const s = String(input ?? "").trim();
   if (!s) return fallback;
@@ -63,7 +52,7 @@ export function joinURL(base, path) {
   return p ? `${b}/${p}` : b;
 }
 
-/** 稳定的非加密哈希，只用于内存缓存的键。 */
+/** 非加密哈希，用于内存缓存键，不用于安全校验。 */
 export function hashKey(s) {
   let h = 2166136261;
   const str = String(s ?? "");
@@ -74,7 +63,7 @@ export function hashKey(s) {
   return (h >>> 0).toString(36);
 }
 
-/** 把密钥打码后放进消息：保留前 4 位和后 4 位，足够辨认。 */
+/** 密钥显示时只保留前四位和后四位。 */
 export function maskSecret(s) {
   const str = String(s ?? "");
   if (!str) return "";
@@ -82,7 +71,7 @@ export function maskSecret(s) {
   return `${str.slice(0, 4)}${"*".repeat(10)}${str.slice(-4)}`;
 }
 
-/** 把漏进字符串里的已知密钥换成打码形式。 */
+/** 将文本中已知的密钥替换为掩码。 */
 export function scrubSecrets(text, secrets) {
   let out = String(text ?? "");
   for (const s of secrets ?? []) {
@@ -92,12 +81,12 @@ export function scrubSecrets(text, secrets) {
   return out;
 }
 
-/** New API 存的 token key 不带 sk- 前缀；用户可能带，也可能不带。 */
+/** 清理 API key 两端空白，保留站点或用户提供的格式。 */
 export function normalizeApiKey(input) {
   return String(input ?? "").trim();
 }
 
-/** 判断 token 列表里的 key 是否是掩码（列表接口从不返回完整 key）。 */
+/** 识别列表接口返回的掩码 key，避免将其用于认证。 */
 export function isMaskedKey(value) {
   const s = String(value ?? "");
   if (!s) return false;
@@ -114,8 +103,8 @@ export function sortGroups(names) {
 }
 
 /**
- * 额度显示：New API 把 1 个货币单位记为 quota_per_unit 点额度（默认 500000）。
- * `display` 决定站点按货币还是按原始额度显示，`symbol`/`rate` 是它用自有货币时的符号与汇率。
+ * 读取站点额度显示设置。quota_per_unit 是一个美元单位对应的额度点数。
+ * 货币显示使用币种及汇率，TOKENS 模式保留原始额度。
  */
 export function quotaInfo(status) {
   const perUnit = Number(status?.quota_per_unit) > 0 ? Number(status.quota_per_unit) : 500000;
@@ -129,9 +118,7 @@ export function quotaInfo(status) {
         : displayType === "USD"
           ? "$"
           : String(status?.custom_currency_symbol ?? "") || "$";
-  // New API 自己的规则（GetUsdToCurrencyRate）：USD 是 1，CNY 用站点的
-  // usd_exchange_rate，CUSTOM 用自定义汇率，TOKENS 没有货币。
-  // 只读自定义汇率时，人民币站点的 ¥37.30 会显示成 ¥5.11。
+  // USD 汇率为 1，CNY 使用 usd_exchange_rate，CUSTOM 使用自定义汇率，TOKENS 不换算货币。
   const usdRate = Number(status?.usd_exchange_rate ?? status?.price) > 0 ? Number(status?.usd_exchange_rate ?? status?.price) : 1;
   const customRate =
     Number(status?.custom_currency_exchange_rate) > 0 ? Number(status.custom_currency_exchange_rate) : 1;
@@ -140,31 +127,30 @@ export function quotaInfo(status) {
   return { perUnit, currency, symbol, rate, displayType };
 }
 
-/** 按站点的显示方式，把额度渲染成金额或原始额度。 */
+/** 按站点设置将额度格式化为金额或原始点数。 */
 export function formatQuota(quota, info) {
   const q = Number(quota);
   if (!Number.isFinite(q)) return "—";
   if (!info?.currency) return `${Math.round(q).toLocaleString("en-US")} quota`;
   const money = (q / info.perUnit) * (info.rate || 1);
-  // 满一个单位就按分显示，和站点自己的卡片一致；不足一个单位时多留几位，
-  // 否则什么都看不出来。
+  // 金额不足一个单位时增加小数位，避免小额余额显示为零。
   const digits = Math.abs(money) >= 1 ? 2 : 4;
   return `${info.symbol}${money.toFixed(digits)}`;
 }
 
-/** 钱包窗口要的数字（按站点单位），不带符号。 */
+/** 将额度换算为钱包窗口使用的数值，不带货币符号。 */
 export function quotaAsNumber(quota, info) {
   const q = Number(quota) || 0;
   if (!info?.currency) return q;
   return Number(((q / info.perUnit) * (info.rate || 1)).toFixed(6));
 }
 
-/** 钱包窗口的单位。 */
+/** 钱包窗口显示的货币单位。 */
 export function quotaUnit(info) {
   return info?.currency ? info.symbol || "$" : "quota";
 }
 
-/** 带超时的 fetch，同时响应调用方自己的 signal。 */
+/** 为 fetch 设置超时，并转发调用方的取消信号。 */
 export async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error(`timed out after ${timeoutMs} ms`)), Math.max(1, timeoutMs));

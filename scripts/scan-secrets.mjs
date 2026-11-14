@@ -1,13 +1,5 @@
-// 发布前检查：任何凭据、真实站点、账号细节都不能进仓库。
-//
-//   npm run scan
-//
-// 有像密钥或真实站点的东西就以非零退出。它容忍的测试夹具只有
-// test/mock-newapi.mjs 里那些明显的假值（`test-access-token-...`、
-// `sk-default-key-...`），其余一律必须干净。
-//
-// 它还会读 `.env`（如果存在），按**值**去全文搜索：文档里写进了真实域名或
-// 用户名就会被抓到，而本文件里不需要出现这些值。
+// 扫描源码和文档中的凭据特征，并检查是否泄露 .env 中的站点或账号值。
+// 已知测试假值由 ALLOW 放行；发现可疑内容时以非零状态退出。
 
 import fs from "node:fs";
 import path from "node:path";
@@ -18,7 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKIP_DIRS = new Set(["node_modules", ".git", ".live", "dist", "coverage"]);
 const SKIP_FILES = new Set([".env", ".env.local", "newapi-keys.json", "plugin-auth.json"]);
 
-/** 根目录下的所有文本文件，排除不是源码的那些。 */
+/** 遍历项目文本文件，跳过依赖、构建产物和本地账号配置。 */
 function* walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -34,7 +26,7 @@ function* walk(dir) {
   }
 }
 
-/** 文件按行切开、统一换行；读不了就返回 null。 */
+/** 读取文件并按行拆分，读取失败返回 null。 */
 function linesOf(full) {
   let text;
   try {
@@ -45,7 +37,7 @@ function linesOf(full) {
   return text.split(/\r?\n/);
 }
 
-/** 绝不能出现在被追踪文件里的模式。 */
+/** 常见凭据和已填写配置的匹配规则。 */
 const RULES = [
   { name: "New API access token", re: /\bnap_[A-Za-z0-9_-]{16,}/ },
   { name: "OpenAI-style key", re: /\bsk-[A-Za-z0-9]{24,}/ },
@@ -57,12 +49,10 @@ const RULES = [
     name: "literal credential assignment",
     re: /\b(access[_-]?token|api[_-]?key|secret|password)\s*[:=]\s*["'][A-Za-z0-9_\-.]{20,}["']/i,
   },
-  // live 脚本模板里被填了真实主机（只认带点的主机名：
-  // 文档里的 `https://site` 和 `https://your-site` 是占位）。
+  // 识别已填写的站点域名，排除 site 和 your-site 占位符。
   { name: "filled NEWAPI_BASE", re: /NEWAPI_BASE=https?:\/\/(?![a-z-]*site(?:\b|>))[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/ },
   { name: "filled NEWAPI_TOKEN", re: /NEWAPI_TOKEN=[A-Za-z0-9_-]{8,}/ },
-  // 文档里写了真实的站点标识或用户名：示例只允许 acme 和 example.com，
-  // 反引号里其他形似账号的写法都算可疑。
+  // 检查类似账号信息的示例，允许指定的示例站点名。
   { name: "an account example that is not an example", re: /`(?!(?:acme|example))[a-z0-9-]{2,20} \([A-Za-z0-9._-]+\) — [a-z0-9.-]+`/i },
   {
     name: "email address",
@@ -70,7 +60,7 @@ const RULES = [
   },
 ];
 
-/** 已知没问题、但本来会被匹配到的行。 */
+/** 允许匹配的测试假值与示例。 */
 const ALLOW = [
   /test-access-token-/,
   /sk-default-key-/,
@@ -89,7 +79,7 @@ const ALLOW = [
   /placeholder/,
 ];
 
-/** .env 里那些绝不能出现在被追踪文件中的值。 */
+/** 读取 .env 中需要在项目文件里排查的真实值。 */
 function readLiveSecrets() {
   const out = [];
   const lines = linesOf(path.join(root, ".env"));
@@ -108,7 +98,7 @@ function readLiveSecrets() {
       try {
         out.push(new URL(value).host);
       } catch {
-        // 不是 URL：原值已经列进去了
+        // 无法解析地址时仍检查原始配置值。
       }
     }
   }
@@ -129,7 +119,7 @@ for (const { full, rel } of walk(root)) {
         if (hit) findings.push({ file: rel, line: i + 1, rule: rule.name, sample: hit[0].slice(0, 60) });
       }
     }
-    if (self) return; // this file names the shapes, not the values
+    if (self) return; // 本文件定义匹配规则，跳过 .env 值的全文匹配。
     for (const secret of live) {
       if (secret.length >= 4 && line.includes(secret)) {
         findings.push({ file: rel, line: i + 1, rule: "the real site's own value", sample: `${secret.slice(0, 4)}…` });
@@ -138,7 +128,7 @@ for (const { full, rel } of walk(root)) {
   });
 }
 
-// 完全不该被追踪的文件。
+// 存在本地配置文件时，确认它已加入 gitignore。
 for (const name of [".env", ".env.local"]) {
   if (!fs.existsSync(path.join(root, name))) continue;
   const ignored = linesOf(path.join(root, ".gitignore"))?.some((l) => l.trim() === name);

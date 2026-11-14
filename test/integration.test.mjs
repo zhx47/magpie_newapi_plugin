@@ -15,7 +15,7 @@ import { syncAccount } from "../src/sync.mjs";
 import { formatQuota, quotaAsNumber, quotaInfo } from "../src/util.mjs";
 import { ACCESS_TOKEN, DEFAULT_KEY, SVIP_KEY, VIP_KEY, startNewAPI } from "./mock-newapi.mjs";
 
-/** 一条同时服务两个分组的 token（hyxware 那种站点才有）。 */
+/** 生成同时支持两个分组的聚合 token。 */
 const COMBO_KEY = SVIP_KEY;
 
 function tmpdir() {
@@ -27,20 +27,20 @@ function authOf(result) {
   return { type: "api", key: result.key, metadata: result.metadata };
 }
 
-/** 内部辅助函数要的 metadata：base、令牌、user id 放在一起。 */
+/** 将登录结果转换为内部函数使用的 runtime metadata。 */
 function runtimeOf(result) {
   const auth = authOf(result);
   return { ...auth.metadata, accessToken: auth.key };
 }
 
-/** 某个分组模型的条目，按 id 后缀找（站点标识是 mock 的 host:port）。 */
+/** 按分组和模型 ID 后缀查找模型条目。 */
 function entry(models, group, model, suffix = "") {
   const found = Object.entries(models).find(([id]) => id.endsWith(`/${group}/${model}${suffix}`));
   assert.ok(found, `no model ${group}/${model}${suffix} among ${Object.keys(models).slice(0, 10).join(", ")}`);
   return found[1];
 }
 
-/** Magpie 的宿主在登录之后写的文件：plugin-auth.json。 */
+/** 模拟宿主保存 plugin-auth.json。 */
 function saveAuth(directory, signed) {
   const file = path.join(directory, "plugin-auth.json");
   let all = {};
@@ -53,7 +53,7 @@ function saveAuth(directory, signed) {
   fs.writeFileSync(file, JSON.stringify(all, null, 2));
 }
 
-/** 没有 key、也没有失败记录的分组，按 metadata 的存法。 */
+/** 读取尚无 key 且未尝试创建的分组。 */
 function pend(md) {
   return Object.entries(groupsOf(md))
     .filter(([, g]) => !g.key && !g.tried)
@@ -61,12 +61,10 @@ function pend(md) {
     .sort();
 }
 
-/** 某个分组持有的 key。 */
 function key(md, group) {
   return groupsOf(md)[group]?.key;
 }
 
-/** 持有 key 的那些分组。 */
 function keyed(md) {
   return Object.keys(groupsOf(md)).filter((g) => groupsOf(md)[g].key);
 }
@@ -90,12 +88,11 @@ test("sign in reveals the keys it may and names the groups it may not", async ()
     assert.equal(key(md, "default"), DEFAULT_KEY);
     assert.equal(key(md, "vip"), VIP_KEY);
     assert.deepEqual(pend(md), ["svip"]);
-    // 签到开关是 Magpie 的，账号里不再存这一项。
+
     assert.equal("checkin" in md, false);
     assert.equal(md.status.quotaPerUnit, 500000);
     assert.equal(md.status.checkin, true);
 
-    // 除账号本身之外，磁盘上没有别的东西。
     assert.equal(fs.existsSync(path.join(directory, "newapi-keys.json")), false);
   } finally {
     await site.close();
@@ -131,7 +128,6 @@ test("a second sign-in keeps the keys the account had", async () => {
     const first = await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN, "groupkey:svip": "sk-pasted-svip-3" }, { directory });
     saveAuth(directory, first);
 
-    // 选中刚刚保存的那个账号，它的 key 会一并用上。
     const account = knownAccounts(directory)[0];
     const second = await signIn({ pick: account.key }, { directory });
     const md = authOf(second).metadata;
@@ -178,7 +174,7 @@ test("models carry the site, the group and a per-model protocol", async () => {
     const discovered = await discover({ md });
     const { models } = buildModels({ md, groups: discovered.groups, pricing: discovered.pricing, options: {} });
 
-    // default 和 vip 都提供 gpt-4o：是 Magpie 的两个模型，不是一个。
+    // 同名模型在不同分组中使用不同 ID。
     const d4 = entry(models, "default", "gpt-4o");
     const v4 = entry(models, "vip", "gpt-4o");
     assert.notEqual(d4.api.id, v4.api.id);
@@ -186,11 +182,11 @@ test("models carry the site, the group and a per-model protocol", async () => {
     assert.equal(d4.api.url, `${site.base}/v1`);
     assert.equal(entry(models, "vip", "gpt-5").api.npm, "@ai-sdk/openai");
     assert.equal(entry(models, "vip", "claude-sonnet-4.5").api.npm, "@ai-sdk/anthropic");
-    // Gemini 也有 chat 端点，所以默认选 chat。
+    // Gemini 模型同时支持 Chat，默认选择 Chat。
     assert.equal(entry(models, "vip", "gemini-2.5-pro").api.npm, "@ai-sdk/openai-compatible");
-    // 只有 embeddings 的模型不是聊天模型。
+
     assert.equal(has(models, "default", "text-embedding-3-small"), false);
-    // svip 没有 key，所以列不出东西。
+
     assert.equal(has(models, "svip", "gpt-5"), false);
   } finally {
     await site.close();
@@ -208,7 +204,7 @@ test("exposeAllProtocols lists every protocol a model supports", async () => {
       pricing: discovered.pricing,
       options: { exposeAllProtocols: true },
     });
-    // 第一个协议保留裸 ID，第二个才带后缀。
+    // 首选协议保留原 ID，其他协议增加后缀。
     const plain = entry(models, "vip", "gpt-5");
     const chat = entry(models, "vip", "gpt-5", "@chat");
     assert.equal(plain.api.npm, "@ai-sdk/openai");
@@ -331,8 +327,7 @@ test("a refused key is not used at all", async () => {
   const site = await startNewAPI();
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
-    // 站点把这个分组的 key 拒了：账号里每个分组只有一条 key，
-    // 没有第二条可退——请求直接说明情况，而不是再花一次。
+    // 已标记为 refused 的 key 不发送请求，账号保持登录。
     md.groups.vip = { ratio: 0.8, key: "sk-bad-key-0000", problem: "refused" };
     const doFetch = makeFetch(async () => ({ type: "api", key: md.accessToken, metadata: md }));
     const res = await doFetch(`${site.base}/v1/chat/completions`, {
@@ -351,18 +346,18 @@ test("usage is one wallet: left and spent on one meter", async () => {
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     const usage = await buildUsage(md);
-    // 5,000,000 剩余 + 1,000,000 已用 = 6,000,000 总额，已用 1/6。
+    // 总额 6,000,000 点，已用 1,000,000 点，比例为 1/6。
     const wallet = usage.windows.find((w) => w.name === "Balance");
     assert.equal(wallet.used, 16.7);
     assert.equal(wallet.amount, 2);
     assert.equal(wallet.limit, 12);
     assert.equal(wallet.unit, "$");
-    // 余额和已用不再是两行。
+
     assert.equal(usage.windows.filter((w) => w.name === "Balance").length, 1);
     assert.equal(usage.windows.some((w) => w.name === "Used" || w.name === "Groups"), false);
     const missing = usage.windows.find((w) => w.name === "Group keys");
     assert.match(missing.display, /no key: svip/);
-    // 干净读取不提登录状态，这正好会清掉失效标记。
+    // 成功读取不设置 signIn，宿主据此清除失效标记。
     assert.equal(usage.signIn, undefined);
   } finally {
     await site.close();
@@ -388,7 +383,7 @@ test("check-in claims once and reports the credit", async () => {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     const result = await pressCheckin(md);
     assert.equal(result.outcome, "claimed");
-    assert.equal(result.credit, 0.01); // 5,000 quota / 500,000 per dollar
+    assert.equal(result.credit, 0.01); // 5,000 点 / 500,000 点每美元。
     assert.match(result.message, /\+\$0\.0100/);
     assert.equal(site.state.checkedIn.length, 1);
     const requests = site.state.requests.filter((r) => r.path.endsWith("/checkin"));
@@ -439,7 +434,7 @@ test("a Turnstile site is a captcha, and nothing is pressed", async () => {
     const before = site.state.requests.filter((r) => r.method === "POST" && r.path.includes("checkin")).length;
     const result = await pressCheckin(md);
     assert.equal(result.outcome, "captcha");
-    // 站点自己的开关就是信号；不带令牌的 POST 只会失败。
+    // 状态已要求 Turnstile，不发送缺少验证令牌的签到请求。
     assert.equal(site.state.requests.filter((r) => r.method === "POST" && r.path.includes("checkin")).length, before);
   } finally {
     await site.close();
@@ -484,14 +479,13 @@ test("a pasted key lands in the one groups map, and every group is listed", asyn
       { directory: tmpdir() },
     );
     const md = { ...authOf(result).metadata, accessToken: result.key };
-    // 手填的 key 和站点给的 key 存在同一个地方。
+
     assert.equal(key(md, "vip"), VIP_KEY);
     assert.deepEqual(pend(md), ["svip"]);
-    // 问答的答案不会被 Magpie 的 save() 带进账号（它把 undefined 序列化掉）。
+    // 临时字段设为 undefined，JSON 保存时不会重复写入凭据。
     const saved = JSON.parse(JSON.stringify(md));
     assert.equal(Object.keys(saved).some((k) => k.startsWith("groupkey:")), false, "the answer is not kept");
 
-    // 没有过滤器：两个有 key 的分组都列出模型。
     const discovered = await discover({ md });
     const { models } = buildModels({ md, groups: discovered.groups, pricing: discovered.pricing, options: {} });
     assert.ok(has(models, "vip", "gpt-5"));
@@ -519,7 +513,6 @@ test("the plugin hook answers check-in with the site's own block", async () => {
     assert.equal(saved.length, 1);
     assert.equal(saved[0].metadata.checkinBlocked, "cf");
 
-    // 已经标记过了：不再发请求。
     const again = await plugin.auth.checkin(async () => saved[0]);
     assert.equal(again.outcome, "captcha");
   } finally {
@@ -535,7 +528,7 @@ test("keys never appear in a sign-in result", async () => {
       { directory: tmpdir() },
     );
     assert.equal(result.type, "success");
-    // key 存在 metadata 里（这是应该的），但绝不进消息。
+    // 凭据可保存到 metadata，但不能出现在面向用户的消息中。
     assert.ok(!String(result.error ?? "").includes("sk-secret-vip-999"));
     const usage = await buildUsage({ ...result.metadata, accessToken: result.key });
     assert.ok(!JSON.stringify(usage).includes("sk-secret-vip-999"));
@@ -544,7 +537,7 @@ test("keys never appear in a sign-in result", async () => {
   }
 });
 
-// ---- 真实站点（v1.0.0-rc.46）呈现的形状 --------------------------------
+// 站点响应兼容性
 
 test("a site returning data.reward reports the credit on /api/user/checkin", async () => {
   const site = await startNewAPI({ checkinRewardField: "reward", checkinQuota: 3000, checkedInToday: false });
@@ -552,11 +545,11 @@ test("a site returning data.reward reports the credit on /api/user/checkin", asy
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     const result = await pressCheckin(md);
     assert.equal(result.outcome, "claimed");
-    // 兼容 data.reward = 3000 的奖励形状。
+    // 兼容 data.reward 格式的签到奖励。
     assert.equal(result.credit, 0.006);
     const posts = site.state.requests.filter((r) => r.method === "POST" && r.path.includes("checkin"));
     assert.deepEqual(posts.map((r) => r.path), ["/api/user/checkin"]);
-    // 下一次读取看到已完成。
+
     const again = await pressCheckin(md);
     assert.equal(again.outcome, "done");
   } finally {
@@ -570,7 +563,7 @@ test("a site with today's check-in reports its recorded credit without posting",
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     const result = await pressCheckin(md);
     assert.equal(result.outcome, "done");
-    // mock 记录的奖励是 5,000 额度 = $0.01。
+    // 奖励 5,000 点，按 500,000 点 / 美元换算为 $0.01。
     assert.equal(result.credit, 5000 / 500000);
     assert.equal(site.state.requests.filter((r) => r.method === "POST" && r.path.includes("checkin")).length, 0);
   } finally {
@@ -579,14 +572,14 @@ test("a site with today's check-in reports its recorded credit without posting",
 });
 
 test("the usage card of a CNY site reads in yuan", async () => {
-  // quota_per_unit 500000、usd_exchange_rate 7.3：人民币站点的形状。
+  // 模拟以人民币显示、美元基准为 500,000 点且汇率为 7.3 的站点。
   const site = await startNewAPI({ quota: 1_234_567, usedQuota: 765_432, usdExchangeRate: 7.3, quotaDisplayType: "CNY" });
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     const usage = await buildUsage(md);
     const wallet = usage.windows.find((w) => w.name === "Balance");
     assert.equal(wallet.unit, "¥");
-    // 1,234,567 剩余 + 765,432 已用，按 500000/美元、7.3 汇率换算。
+    // 余额和已用先除以 500,000 换成美元，再乘以 7.3。
     assert.ok(Math.abs(wallet.limit - 29.2) < 0.01, `limit ${wallet.limit}`);
     assert.ok(Math.abs(wallet.amount - 11.18) < 0.01, `amount ${wallet.amount}`);
     assert.equal(wallet.used, 38.3);
@@ -601,7 +594,7 @@ test("a CNY check-in credit is in yuan too", async () => {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
     const result = await pressCheckin(md);
     assert.equal(result.outcome, "claimed");
-    // 3,000 额度 = $0.006 = ¥0.0438；奖励按站点单位计。
+    // 3,000 点 = $0.006 = ¥0.0438。
     assert.equal(result.credit, 0.006 * 7.3);
     assert.match(result.message, /¥0\.04/);
   } finally {
@@ -610,7 +603,7 @@ test("a CNY check-in credit is in yuan too", async () => {
 });
 
 test("a CNY site shows its own exchange rate", () => {
-  // 真实站点：quota_display_type CNY、usd_exchange_rate 7.3。
+
   const info = quotaInfo({
     quota_per_unit: 500000,
     display_in_currency: true,
@@ -619,7 +612,7 @@ test("a CNY site shows its own exchange rate", () => {
   });
   assert.equal(info.symbol, "¥");
   assert.equal(info.rate, 7.3);
-  // 1,234,567 quota = 2.469134 USD, × 7.3 = ¥18.02
+  // 1,234,567 点 / 500,000 × 7.3，显示为 ¥18.02。
   assert.equal(formatQuota(1234567, info), "¥18.02");
   assert.equal(quotaAsNumber(1234567, info), 18.024678);
 });
@@ -634,7 +627,7 @@ test("a Turnstile site is a captcha from its status, before any press", async ()
   const site = await startNewAPI({ turnstileCheck: true });
   try {
     const auth = authOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
-    // 状态里 turnstile_check: true，所以整个签到请求都跳过。
+
     assert.equal(
       auth.metadata.status.turnstile,
       true,
@@ -649,21 +642,20 @@ test("a Turnstile site is a captcha from its status, before any press", async ()
   }
 });
 
-// ---- 两个账号、同一个标识 ----------------------------------------------
+// 模型 ID 合并后的跨账号转发
 
 test("a second account of one site sends to its own site, not the first's", async () => {
-  // 两个站点提供相同的分组与模型名（同一台 New API 主机上的两个账号就是这样）。
-  // Magpie 按 id 合并它们的模型列表，所以条目的 api.url 是第一个站点的；
-  // 请求仍然必须发到站点 B。
+  // 两个模拟站点使用相同标识和模型 ID，宿主合并后只保留 A 的模型地址。
+  // 当前账号为 B 时，请求仍须发到 B，并使用 B 的 key。
   const a = await startNewAPI();
   const b = await startNewAPI();
   try {
     const mdA = runtimeOf(await signIn({ baseURL: a.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
-    // 手工填同一个站点标识，就像用户登录第二个账号时可能会做的那样。
+    // 使用相同站点标识，模拟模型 ID 冲突。
     const mdB = runtimeOf(await signIn({ baseURL: b.base, accessToken: ACCESS_TOKEN, siteLabel: mdA.siteLabel }, { directory: tmpdir() }));
     assert.equal(mdA.siteLabel, mdB.siteLabel, "the collision under test");
 
-    // Magpie 为合并后的条目会拼出的地址：站点 A 的 base 与分组。
+    // 模拟宿主按合并列表生成 A 的请求地址。
     const merged = { id: encodeURIComponent(JSON.stringify(["default", "gpt-4o"])), url: `${a.base}/v1` };
     const doFetch = makeFetch(async () => ({ type: "api", key: mdB.accessToken, metadata: mdB }));
     const res = await doFetch(`${merged.url}/chat/completions`, {
@@ -673,7 +665,7 @@ test("a second account of one site sends to its own site, not the first's", asyn
     assert.equal(res.status, 200);
     const seen = await res.json();
     assert.equal(seen.seen.model, "gpt-4o");
-    // 是 B 回答的，说明请求发到了 B，而且用的是 B 的 key。
+
     assert.equal(b.state.requests.filter((r) => r.path === "/v1/chat/completions").length, 1);
     assert.equal(a.state.requests.filter((r) => r.path === "/v1/chat/completions").length, 0);
     assert.equal(seen.seen.auth, DEFAULT_KEY);
@@ -687,7 +679,7 @@ test("a group the second account has no key for is not signed with another group
   const site = await startNewAPI();
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
-    // 站点上有 vip，但这个账号没有它的 key。
+    // B 公开 vip 分组，但该账号没有 vip key。
     delete md.groups.vip.key;
     const doFetch = makeFetch(async () => ({ type: "api", key: md.accessToken, metadata: md }));
     const res = await doFetch(`${site.base}/v1/chat/completions`, {
@@ -702,11 +694,11 @@ test("a group the second account has no key for is not signed with another group
   }
 });
 
-// ---- 魔改站点的 PoW 签到（runanytime 那类） -----------------------------
+// PoW 签到
 
 const POW_PREFIX = "checkin:1792565712:6573:57c20d569dc58d08:";
 
-/** mock 站点在本机，所以把它当作名单里的主机。 */
+/** 将本地模拟站点加入 PoW 主机列表。 */
 function powOpts(site) {
   return { specialHosts: [new URL(site.base).hostname] };
 }
@@ -718,7 +710,7 @@ test("a PoW site solves the challenge and submits it", async () => {
     const result = await pressCheckin(md, powOpts(site));
     assert.equal(result.outcome, "claimed", JSON.stringify(result));
     assert.equal(result.credit, 0.01, "5000 awarded of 500000");
-    // 一张题、一个解，题目和解一起提交。
+
     assert.equal(site.state.powChallenges.length, 1);
     const post = site.state.requests.filter((r) => r.method === "POST" && r.path.includes("checkin")).at(-1);
     assert.equal(new URL(`http://x${post.search}`).searchParams.get("pow_challenge"), "challenge-1");
@@ -729,8 +721,7 @@ test("a PoW site solves the challenge and submits it", async () => {
 });
 
 test("a site that dropped its PoW signs in as before", async () => {
-  // mock 不开 pow，但站点在名单里：插件问一次题目，站点回 404，
-  // 于是照常签到，不会卡在「这道题算不出来」。
+  // 题目接口返回 404 时继续普通签到。
   const site = await startNewAPI();
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
@@ -744,8 +735,7 @@ test("a site that dropped its PoW signs in as before", async () => {
 });
 
 test("a challenge the site turned down is asked for again, once", async () => {
-  // 题是一次性的：算题和等请求都可能让题过期。第一次被判无效时，
-  // 插件重新要一道题再试，而不是直接失败。
+  // 首次 PoW 提交被拒时重新获取题目，最多重试一次。
   const site = await startNewAPI({ pow: { prefix: POW_PREFIX, difficulty: 10 }, powRejectFirst: 1 });
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
@@ -754,7 +744,7 @@ test("a challenge the site turned down is asked for again, once", async () => {
     assert.equal(site.state.powChallenges.length, 2, "换了第二道题");
     const posts = site.state.requests.filter((r) => r.method === "POST" && r.path.includes("checkin"));
     assert.equal(posts.length, 2);
-    // 第二次带的是新题，不是重放旧的那张。
+
     assert.equal(new URL(`http://x${posts[1].search}`).searchParams.get("pow_challenge"), "challenge-2");
   } finally {
     await site.close();
@@ -778,7 +768,7 @@ test("a host outside the list never asks for a challenge", async () => {
   const site = await startNewAPI({ pow: { prefix: POW_PREFIX, difficulty: 10 } });
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
-    // 不传 specialHosts：站点不在名单里，按普通 New API 处理。
+    // 未加入 PoW 主机列表时使用普通签到流程。
     const result = await pressCheckin(md);
     assert.equal(site.state.requests.some((r) => r.path === "/api/user/pow/challenge"), false);
     assert.equal(result.outcome, "failed", "站点要求 PoW，没带就被拒");
@@ -788,10 +778,10 @@ test("a host outside the list never asks for a challenge", async () => {
   }
 });
 
-// ---- 掩码 key 的自动回填 ------------------------------------------------
+// 获取掩码 key
 
 test("a masked list is revealed, GET or POST, whichever the site takes", async () => {
-  // 列表是掩码、batch 接口没有，只有 GET 的 /:id/key 能拿到明文。
+  // 模拟只有 GET 能取得 key，且不支持批量接口的版本。
   const site = await startNewAPI({ reveal: "allow", revealMethod: "GET" });
   try {
     const signed = await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() });
@@ -799,7 +789,7 @@ test("a masked list is revealed, GET or POST, whichever the site takes", async (
     assert.equal(key(md, "default"), DEFAULT_KEY, "GET reveal 拿到的 key");
     assert.equal(key(md, "vip"), VIP_KEY);
     assert.deepEqual(pend(md), ["svip"]);
-    // 只对掩码的 key 请求，明文的不白问
+    // 明文 key 无需调用 reveal。
     assert.ok(site.state.requests.some((r) => r.method === "GET" && /\/api\/token\/\d+\/key$/.test(r.path)));
   } finally {
     await site.close();
@@ -834,7 +824,7 @@ test("a list that is already plaintext is taken as it is", async () => {
   try {
     const signed = await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() });
     const md = authOf(signed).metadata;
-    // 站点连 reveal 接口都没有，但列表里就是明文：不需要再问。
+    // 列表已返回明文时，不依赖 reveal 接口。
     assert.equal(key(md, "default"), DEFAULT_KEY);
     assert.equal(key(md, "vip"), VIP_KEY);
     assert.equal(site.state.requests.some((r) => /\/api\/token\/\d+\/key$/.test(r.path)), false);
@@ -843,7 +833,7 @@ test("a list that is already plaintext is taken as it is", async () => {
   }
 });
 
-/** 拒绝读分组的 fetch：模拟把 /groups 藏在权限后面的站点。 */
+/** 模拟分组接口因权限不足而拒绝请求。 */
 function refuseGroups(fetchImpl) {
   return async (url, init) => {
     if (String(url).includes("/groups")) {
@@ -873,8 +863,7 @@ test("unavailable group endpoints stop after the supported fallback", async () =
 });
 
 test("a site that refuses its groups endpoint keeps the account's own table", async () => {
-  // 站点拒绝 /groups（很多站点把它藏在权限后面）：分组表不能因此被清空，
-  // 手填的 key 更不能丢——用户的正是这条路。
+  // 分组接口不可用时保留已有分组和手填 key。
   const site = await startNewAPI({ reveal: "deny" });
   try {
     const md = runtimeOf(
@@ -910,19 +899,15 @@ test("a sync that cannot reach the site changes nothing", async () => {
   }
 });
 
-// ---- 按 host 特化的站点（hyxware.com） --------------------------------------
-//
-// 这些站点在 New API 上做了自己的改动，读法与通用路径不同。测试让本机
-// mock 冒充名单里的站点（specialHosts），与 runanytime.mjs 的做法一致。
+// hyxware 站点适配。通过 specialHosts 将本地模拟站点映射到适配器。
 
-/** 让 sync/signIn 把一个本机 mock 当成名单里的站点。 */
+/** 将本地模拟站点映射到 hyxware 适配器。 */
 function asSpecial(site) {
   return [new URL(site.base).hostname];
 }
 
 test("hyxware: a lean list is filled from the token details", async () => {
-  // 这个站点的列表只回 id/name/key/status：分组和额度在详情里。
-  // 少了分组，一个分组都找不到 key；少了额度，token 会被当成用完了。
+  // 精简列表缺少分组和额度，需通过详情接口补全后才能正确判断 token。
   const site = await startNewAPI({ leanList: true, reveal: "allow" });
   try {
     const signed = await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, {
@@ -940,8 +925,7 @@ test("hyxware: a lean list is filled from the token details", async () => {
 });
 
 test("hyxware: one token serving two groups keys both of them", async () => {
-  // 魔改点：一个 token 可以同时勾多个分组（groups 是数组）。
-  // 聚合 token 只建了一条，但两个分组都能用它——两个分组都要拿到 key。
+  // 一个聚合 token 支持两个分组，两个分组都应得到同一个 key。
   const site = await startNewAPI({ leanList: true, reveal: "allow" });
   try {
     site.state.tokens = [
@@ -961,8 +945,7 @@ test("hyxware: one token serving two groups keys both of them", async () => {
 });
 
 test("hyxware: a group only a token knows about joins the table", async () => {
-  // 站点公开的分组表里没有 A，但一条 A,B 的 token 说明 A 能用：
-  // A 也要进表，否则它永远没有 key。
+  // 聚合 token 支持分组 A，即使公开分组表只包含 B，也应保留 A。
   const site = await startNewAPI({ leanList: true, reveal: "allow" });
   try {
     site.state.tokens = [
@@ -998,8 +981,7 @@ test("hyxware: the sync keeps the keys it just found", async () => {
 });
 
 test("hyxware: a plain site alongside it is unaffected", async () => {
-  // 通用站点不该被特化逻辑碰到：同一个 mock，不传 specialHosts 时
-  // 分组表就按站点给的那三个来。
+  // 未启用适配器时，以通用接口返回的分组表为准。
   const site = await startNewAPI({});
   try {
     site.state.tokens = [
@@ -1014,26 +996,24 @@ test("hyxware: a plain site alongside it is unaffected", async () => {
 });
 
 test("runanytime signs in without reading its status or Turnstile", async () => {
-  // 这个站点的状态接口和 /api/status 都挂着 Turnstile：读状态只会得到
-  // 「去它的 App 里签到」，而带访问令牌的 PoW 签到本身是通的。
-  // 所以它不读状态、不看 Turnstile，直接取题 → 算题 → 提交。
+  // runanytime 的状态接口需要 Turnstile，但访问令牌可以直接提交 PoW 签到。
   const site = await startNewAPI({
     pow: { prefix: POW_PREFIX, difficulty: 10 },
     statusTurnstile: true,
   });
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
-    // 账号里记着「站点要 Turnstile」——普通站点这时会被直接拦下。
+    // 账号状态中启用了 Turnstile，验证 PoW 流程不受其影响。
     md.status = { ...(md.status ?? {}), turnstile: true };
     const result = await pressCheckin(md, powOpts(site));
     assert.equal(result.outcome, "claimed", JSON.stringify(result));
-    // 没读状态：没有那条 GET。
+
     assert.equal(
       site.state.requests.filter((r) => r.method === "GET" && r.path.includes("checkin")).length,
       0,
       "不读状态",
     );
-    // 先要一道题，再带着解提交。
+
     assert.equal(site.state.powChallenges.length, 1);
     assert.equal(site.state.requests.filter((r) => r.method === "POST" && r.path.includes("checkin")).length, 1);
   } finally {

@@ -67,7 +67,7 @@ test("wireId round-trips groups and models with punctuation", () => {
   ]) {
     const id = wireId(group, model);
     assert.deepEqual(parseWireId(id), { group, model });
-    // Gemini 会把它放进路径段：不能有未转义的斜杠或冒号
+    // 编码值用于 Gemini 路径段，不能包含未转义的斜杠或冒号。
     assert.ok(!id.includes("/"));
     assert.ok(!id.includes(":"));
   }

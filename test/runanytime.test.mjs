@@ -11,15 +11,15 @@ test("digestMatches 数的是开头的 0 比特", () => {
   assert.equal(digestMatches(Buffer.from([0x80]), 1), false);
   assert.equal(digestMatches(Buffer.from([0x00, 0x00, 0x10]), 16), true);
   assert.equal(digestMatches(Buffer.from([0x00, 0x01]), 16), false);
-  // 不满一个字节的部分：0x1f 的前 3 位是 0
+  // 0x1f 的前三位为零，用于检查不足一个字节的难度。
   assert.equal(digestMatches(Buffer.from([0x00, 0x1f]), 11), true);
   assert.equal(digestMatches(Buffer.from([0x00, 0x20]), 11), false);
-  // 超过 256 位是不可能的
+  // SHA-256 摘要只有 256 位，无法满足更高的难度。
   assert.equal(digestMatches(Buffer.alloc(32), 300), false);
 });
 
 test("handle 参考解：octopus 记下的那个 nonce 仍然满足难度 14", () => {
-  // 这是站点真的接受过的解，拿它做回归：算法一改这里就会挂。
+  // 固定已知有效的题目与 nonce，验证 ASCII 拼接和前导零算法。
   const digest = createHash("sha256").update("checkin:1792565712:6573:57c20d569dc58d08:00004851").digest();
   assert.equal(digestMatches(digest, 14), true);
 });
@@ -39,7 +39,7 @@ test("solveChallenge 难度 0 立刻返回", () => {
 });
 
 test("solveChallenge 算不完就报 timeout，而不是一直转", () => {
-  // 256 位不可能在预算内解出来
+  // 难度 256 在测试预算内无法求解，用于验证超时。
   assert.throws(
     () => solveChallenge({ challengeId: "c", prefix: "p:", difficulty: 256, expiresAt: 0 }, { budgetMs: 30 }),
     (e) => e instanceof PowError && e.reason === "timeout",
@@ -49,9 +49,9 @@ test("solveChallenge 算不完就报 timeout，而不是一直转", () => {
 test("parseChallenge 只收完整的题目", () => {
   const ok = parseChallenge({ success: true, data: { challenge_id: "abc", prefix: "checkin:1:", difficulty: 14, expires_at: 1792565732 } });
   assert.deepEqual(ok, { challengeId: "abc", prefix: "checkin:1:", difficulty: 14, expiresAt: 1792565732 });
-  // 毫秒要给折成秒
+  // 毫秒时间戳应转换为秒。
   assert.equal(parseChallenge({ data: { challenge_id: "a", prefix: "p:", difficulty: 1, expires_at: 1792565732000 } }).expiresAt, 1792565732);
-  // 缺 id 或缺 prefix 就不是题目
+  // 缺少 ID 或 prefix 的题目无效。
   assert.equal(parseChallenge({ data: { challenge_id: "", prefix: "p:", difficulty: 1 } }), null);
   assert.equal(parseChallenge({ data: { challenge_id: "a", prefix: "", difficulty: 1 } }), null);
   assert.equal(parseChallenge({ data: { challenge_id: "a", prefix: "p:", difficulty: -1 } }), null);

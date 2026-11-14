@@ -1,16 +1,6 @@
-// 对一个真实 New API 站点跑一遍完整链路：用插件自己的代码路径登录、
-// 列模型、读余额、读签到状态，再通过 loader 的 fetch 发一个很小的请求。
-//
-// 签到只读、不按下去：这个脚本是用来观察站点的，
-// 真正按下一个真实账号的签到是用户自己的决定。
-// 想让它真的按，就设 NEWAPI_PRESS_CHECKIN=1。
-//
-// 用法：
-//   cp .env.example .env   # 然后填好；.env 已被 git 忽略
-//   npm run live
-//
-// 也可以直接用环境变量：
-//   NEWAPI_BASE=https://站点 NEWAPI_TOKEN=... npm run live
+// 真实站点验证：登录、列模型、读取余额和签到状态，并发送一次少量 token 的推理请求。
+// 默认不提交签到；设置 NEWAPI_PRESS_CHECKIN=1 后才提交。
+// 将 .env.example 复制为 .env 并填写配置后运行 npm run live，也可直接设置环境变量。
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { NewAPI } from "../index.mjs";
 import { signIn } from "../src/signin.mjs";
 
-/** 读包目录下的 .env，不引入依赖；不覆盖已有的环境变量。 */
+/** 读取包目录的 .env，不覆盖已有环境变量。 */
 function loadEnv(file) {
   let text;
   try {
@@ -96,7 +86,7 @@ for (const w of usage.windows ?? []) {
   console.log(`  ${w.name.padEnd(12)} ${w.balance !== undefined ? `balance=${w.balance} ${w.unit ?? ""}` : ""} ${w.display ?? ""}`);
 }
 
-// 只读签到状态；明确要求时才按下去。
+// 默认只读取签到状态，显式启用后才提交签到。
 if (process.env.NEWAPI_PRESS_CHECKIN === "1") {
   const state = await instance.auth.checkin(async () => auth);
   console.log("checkin     :", state.outcome, "|", state.message);
@@ -111,7 +101,7 @@ if (process.env.NEWAPI_PRESS_CHECKIN === "1") {
   );
 }
 
-// 用最小的模型，通过 loader 的 fetch 发一个真实请求。
+// 通过 loader.fetch 发送一个真实推理请求，可能消耗站点额度。
 const loader = instance.auth.loader(async () => auth);
 const pick = ids.find((id) => id.endsWith("/deepseek-v4.1-flash")) ?? ids[0];
 const chosen = models[pick];
