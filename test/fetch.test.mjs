@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { makeFetch, readTarget, rewriteBodyModel, rewriteGeminiPath } from "../src/fetch.mjs";
-import { wireId } from "../src/protocols.mjs";
+import { makeFetch, readTarget, rewriteBodyModel, rewriteGeminiPath } from "../src/provider/fetch.mjs";
+import { wireId } from "../src/provider/protocols.mjs";
 
 test("readTarget reads the body's encoded model", () => {
   const body = JSON.stringify({ model: wireId("vip", "gpt-5"), messages: [] });
@@ -48,7 +48,7 @@ test("wireId stays safe in a Gemini path", () => {
 
 // 始终向当前账号的站点转发
 
-import { ownURL } from "../src/fetch.mjs";
+import { ownURL } from "../src/provider/fetch.mjs";
 
 test("a URL at the account's own site is left exactly as Magpie built it", () => {
   const md = { baseURL: "https://a.example.com" };

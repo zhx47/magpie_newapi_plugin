@@ -1,8 +1,8 @@
 // 登录问答的临时记录，避免 ask 和 authorize 为同一分组重复创建 token。
 // 按站点、令牌、用户 ID 和站点标识区分会话，只保存在内存中。
 
-import { TtlCache } from "./cache.mjs";
-import { hashKey } from "./util.mjs";
+import { TtlCache } from "../shared/cache.mjs";
+import { hashKey } from "../shared/util.mjs";
 
 const TTL_MS = 10 * 60_000;
 

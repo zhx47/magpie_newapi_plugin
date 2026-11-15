@@ -1,11 +1,11 @@
 // 每日签到及结果转换。Cloudflare 拦截可持久保存，Turnstile 要求每次重新检查。
 // Magpie 控制是否调用签到钩子；runanytime 使用单独的 PoW 提交流程。
 
-import { ChallengeError, challengeKind } from "./api/transport.mjs";
-import { getCheckinStatus, getPowChallenge, postCheckin } from "./api/checkin.mjs";
+import { ChallengeError, challengeKind } from "../api/transport.mjs";
+import { getCheckinStatus, getPowChallenge, postCheckin } from "../api/checkin.mjs";
 import { PowError, isRunAnyTimeSite, solveChallenge } from "./runanytime.mjs";
-import { accountQuota, formatQuota, quotaAsNumber } from "./quota.mjs";
-import { t } from "./i18n.mjs";
+import { accountQuota, formatQuota, quotaAsNumber } from "../usage/quota.mjs";
+import { t } from "../i18n/translate.mjs";
 
 /** 质询类型对应的提示文案，均返回 captcha 结果。 */
 const CAPTCHA_KEY = {

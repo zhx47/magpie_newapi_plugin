@@ -93,11 +93,11 @@ flowchart TD
 
 `groups` 中的 `ratio`、`desc` 表示倍率和描述；`problem: "refused"` 表示 key 被判为不可用，`problem: "gone"` 表示站点不再提供该组。同步尝试创建后未取得 key 时记录 `tried: true`，避免后续同步反复创建。
 
-插件通过宿主的 `client.auth.set` 写回账号。重新登录时，[state.mjs](../src/state.mjs) 从 Magpie 配置目录的 `plugin-auth.json` 读取已有账号，以复用凭据和手填 key。登录返回时会清除 `accessToken`、`pick`、`autoCreate` 和 `groupkey:<group>` 等问答字段，避免宿主把它们再次合入 metadata。
+插件通过宿主的 `client.auth.set` 写回账号。重新登录时，[account/state.mjs](../src/account/state.mjs) 从 Magpie 配置目录的 `plugin-auth.json` 读取已有账号，以复用凭据和手填 key。登录返回时会清除 `accessToken`、`pick`、`autoCreate` 和 `groupkey:<group>` 等问答字段，避免宿主把它们再次合入 metadata。
 
 ## 登录和分组 key
 
-[signin.mjs](../src/signin.mjs) 把登录分成动态提问和最终授权两部分。
+[auth/signin.mjs](../src/auth/signin.mjs) 把登录分成动态提问和最终授权两部分。
 
 1. 已有账号时先显示账号选择器；选择已有账号复用地址、令牌、User id 和站点标识。选择新站点则依次询问这些字段。
 2. 地址只接受 HTTP/HTTPS，未写协议时补 HTTPS；去掉查询串、片段和末尾接口前缀，保留部署子路径。站点标识去掉空格和斜杠，最多 64 个字符。
@@ -128,15 +128,15 @@ flowchart TD
 
 首次登录是否创建由登录提问中的 `autoCreate` 决定；插件选项 `auto-create-keys` 控制后续同步，两者不是同一个开关。
 
-[keys.mjs](../src/keys.mjs) 统一处理登录和同步的 key 选择、获取与创建。普通站点每组选 ID 最大的可用 token；AgentRouter 的第一条规则由适配器先处理。已有 token 只是无法读取明文时不会创建第二个，无法确认 token 列表时也不会创建。
+[account/keys.mjs](../src/account/keys.mjs) 统一处理登录和同步的 key 选择、获取与创建。普通站点每组选 ID 最大的可用 token；AgentRouter 的第一条规则由适配器先处理。已有 token 只是无法读取明文时不会创建第二个，无法确认 token 列表时也不会创建。
 
 确实缺 token 时，逐组 `POST /api/token/`，全部创建结束后只重新读取一次列表。按新 ID、分组和本次提交的名称查找结果；已是明文则直接使用，否则按版本读取。名称以 `magpie-` 开头，最多 50 个字符。创建参数使用无限 token 额度、无过期时间、无 IP 限制和无模型限制；实际请求仍受站点钱包及权限控制。
 
-[session.mjs](../src/session.mjs) 用内存记录保存本轮已尝试的分组和创建结果，避免动态提问与 `authorize` 重复创建。记录按登录身份区分，闲置 10 分钟后过期，登录完成后清除。
+[auth/session.mjs](../src/auth/session.mjs) 用内存记录保存本轮已尝试的分组和创建结果，避免动态提问与 `authorize` 重复创建。记录按登录身份区分，闲置 10 分钟后过期，登录完成后清除。
 
 ## 后续同步
 
-[sync.mjs](../src/sync.mjs) 在读取用量时按 10 分钟间隔运行；签到入口通过 `force: true` 跳过这个间隔。同步按站点、令牌、User id 和创建选项区分，记录有容量上限，重启后重新建立。同一账号的并发同步共用进行中的请求，`force` 不会重复启动这一轮同步。
+[account/sync.mjs](../src/account/sync.mjs) 在读取用量时按 10 分钟间隔运行；签到入口通过 `force: true` 跳过这个间隔。同步按站点、令牌、User id 和创建选项区分，记录有容量上限，重启后重新建立。同一账号的并发同步共用进行中的请求，`force` 不会重复启动这一轮同步。
 
 同步从已保存的分组表出发：
 
@@ -154,7 +154,7 @@ HTTP 重试只位于 [api/transport.mjs](../src/api/transport.mjs)：GET 的连�
 
 ## 模型发现和协议选择
 
-[models.mjs](../src/models.mjs) 从已保存分组中的可用 key 出发，读取 `/api/pricing` 和各分组的 `/v1/models`，不再读取未使用的站点状态。部分分组读不到模型时尝试账号级 `/api/user/models`。不带分组参数的账号列表可能是多个分组的并集，无法精确证明某个 key 的模型权限，最终请求仍以站点响应为准。
+[provider/models.mjs](../src/provider/models.mjs) 从已保存分组中的可用 key 出发，读取 `/api/pricing` 和各分组的 `/v1/models`，不再读取未使用的站点状态。部分分组读不到模型时尝试账号级 `/api/user/models`。不带分组参数的账号列表可能是多个分组的并集，无法精确证明某个 key 的模型权限，最终请求仍以站点响应为准。
 
 公开端点信息用于判断协议和过滤非对话模型。只提供 embeddings、图片、视频或 rerank 等端点的模型不会进入对话列表；端点信息不可读时按 Chat Completions 处理。
 
@@ -166,7 +166,7 @@ HTTP 重试只位于 [api/transport.mjs](../src/api/transport.mjs)：GET 的连�
 
 ### 协议规则
 
-[protocols.mjs](../src/protocols.mjs) 先把站点端点名称映射成协议，再根据选项排序：
+[provider/protocols.mjs](../src/provider/protocols.mjs) 先把站点端点名称映射成协议，再根据选项排序：
 
 | 协议 | SDK 声明 | 站点 API 前缀 |
 | --- | --- | --- |
@@ -187,7 +187,7 @@ HTTP 重试只位于 [api/transport.mjs](../src/api/transport.mjs)：GET 的连�
 
 ## 推理请求转发
 
-[fetch.mjs](../src/fetch.mjs) 接收 Magpie 已按模型协议构造的请求，负责站点地址、分组 key 和模型名的还原。
+[provider/fetch.mjs](../src/provider/fetch.mjs) 接收 Magpie 已按模型协议构造的请求，负责站点地址、分组 key 和模型名的还原。
 
 1. 每次调用 `getAuth()` 读取当前账号，取出分组表。
 2. 从 JSON 的 `model` 或 Gemini URL 的模型段解析组名与裸模型名。
@@ -208,7 +208,7 @@ loader 的 `apiKey` 是占位值 `magpie-newapi`。管理访问令牌不会被�
 
 ## 余额与货币换算
 
-[usage.mjs](../src/usage.mjs) 读取 `/api/user/self` 的 `quota` 和 `used_quota`，分别视为剩余与已用。钱包窗口使用：
+[usage/wallet.mjs](../src/usage/wallet.mjs) 读取 `/api/user/self` 的 `quota` 和 `used_quota`，分别视为剩余与已用。钱包窗口使用：
 
 ```text
 总额 = 剩余 + 已用
@@ -218,7 +218,7 @@ loader 的 `apiKey` 是占位值 `magpie-newapi`。管理访问令牌不会被�
 
 普通钱包窗口参与 Magpie 的额度路由。总额小于 0.01 个显示单位时只显示剩余读数，并标为 `aside`，不提供比例。钱包没有重置时间，所以无法按订阅周期估算整窗额度。
 
-[quota.mjs](../src/quota.mjs) 根据站点显示配置换算：
+[usage/quota.mjs](../src/usage/quota.mjs) 根据站点显示配置换算：
 
 | 类型 | 换算 |
 | --- | --- |
@@ -233,7 +233,7 @@ loader 的 `apiKey` 是占位值 `magpie-newapi`。管理访问令牌不会被�
 
 ## 签到与验证
 
-[checkin.mjs](../src/checkin.mjs) 处理签到结果；调用频率和开关由 Magpie 管理。插件本身不建立定时任务，也没有额外的签到开关。
+[checkin/service.mjs](../src/checkin/service.mjs) 处理签到结果；调用频率和开关由 Magpie 管理。插件本身不建立定时任务，也没有额外的签到开关。
 
 普通签到先调用 `GET /api/user/checkin`：未开启返回 `inactive`，当天已签返回 `done`；未签且账号状态表明需要 Turnstile 时返回 `captcha`，否则调用 `POST /api/user/checkin`。路径固定，404/405 直接报错。
 
@@ -259,17 +259,17 @@ CF 检测结果可保存为 `checkinBlocked: "cf"`，后续跳过签到状态和
 
 ## 站点适配
 
-通用分组和 token 读取由 [sites.mjs](../src/sites.mjs) 按主机名分派，PoW 签到由 `checkin.mjs` 单独选择。主机名精确匹配；名单外的主机不会因为名称相似而启用适配。
+通用分组和 token 读取由 [sites/registry.mjs](../src/sites/registry.mjs) 按主机名分派，PoW 签到由 [checkin/service.mjs](../src/checkin/service.mjs) 单独选择。主机名精确匹配；名单外的主机不会因为名称相似而启用适配。
 
 ### hyxware.com
 
-[hyxware.mjs](../src/hyxware.mjs) 先读取 token 列表，再用 `GET /api/token/:id` 补齐分组、额度和过期信息。`group` 与 `groups` 数组合并去重，一个 token 按服务的每个分组展开成一条记录。token 认领但站点分组表未列出的组也可加入账号。
+[sites/hyxware.mjs](../src/sites/hyxware.mjs) 先读取 token 列表，再用 `GET /api/token/:id` 补齐分组、额度和过期信息。`group` 与 `groups` 数组合并去重，一个 token 按服务的每个分组展开成一条记录。token 认领但站点分组表未列出的组也可加入账号。
 
 详情读取并发上限为 6，默认调度预算为 6 秒；详情缓存 10 分钟，最多 256 项。读不到详情的 token 本轮不参与分组认领。有效且返回掩码的 key 再走通用 reveal 流程。
 
 ### agentrouter.org / ps.air-outer.com
 
-[agentrouter.mjs](../src/agentrouter.mjs) 使用 `/api/user/self` 的当前用户组，忽略 token 原来的分组。按列表返回顺序选择第一条可用 token，只读取这一条 key。
+[sites/agentrouter.mjs](../src/sites/agentrouter.mjs) 使用 `/api/user/self` 的当前用户组，忽略 token 原来的分组。按列表返回顺序选择第一条可用 token，只读取这一条 key。
 
 登录和同步把账号收敛成当前用户组；用户组改变时可携带已有可用 key，站点能读出当前 key 时使用站点结果。用户信息暂时不可读时保留已有组，不猜默认组。
 
@@ -277,7 +277,7 @@ CF 检测结果可保存为 `checkinBlocked: "cf"`，后续跳过签到状态和
 
 ### runanytime.hxi.me
 
-[runanytime.mjs](../src/runanytime.mjs) 实现站点要求的工作量证明：
+[checkin/runanytime.mjs](../src/checkin/runanytime.mjs) 实现站点要求的工作量证明：
 
 ```text
 GET /api/user/pow/challenge?action=checkin
@@ -293,7 +293,7 @@ nonce 是 8 位十六进制字符串，按 ASCII 字符拼接；难度按比特�
 
 ## 缓存超时和错误处理
 
-[cache.mjs](../src/cache.mjs) 的通用缓存只保存在内存中，每个缓存默认最多 64 项；hyxware 详情缓存最多 256 项。站点状态按站点复用，账号数据按凭据及 User id 分区，模型与 key 判定按站点、分组和 key 区分。
+[shared/cache.mjs](../src/shared/cache.mjs) 的通用缓存只保存在内存中，每个缓存默认最多 64 项；hyxware 详情缓存最多 256 项。站点状态按站点复用，账号数据按凭据及 User id 分区，模型与 key 判定按站点、分组和 key 区分。
 
 | 内容 | 有效期 |
 | --- | --- |
@@ -308,15 +308,15 @@ nonce 是 8 位十六进制字符串，按 ASCII 字符拼接；难度按比特�
 
 管理接口单次请求默认超时 8 秒，token 列表和分组模型为 10 秒，pricing 默认 15 秒，包含正文读取。GET 连接失败或超时最多在 HTTP 层重试一次，业务层不再叠加重试；取消及 POST 不自动重试。
 
-所有管理和推理请求使用 [util.mjs](../src/util.mjs) 中固定的 Codex CLI User-Agent；知道 User id 时附加 `New-Api-User`。推理转发沿用宿主传入的请求选项和取消信号。
+所有管理和推理请求使用 [shared/util.mjs](../src/shared/util.mjs) 中固定的 Codex CLI User-Agent；知道 User id 时附加 `New-Api-User`。推理转发沿用宿主传入的请求选项和取消信号。
 
 ## 语言与插件选项
 
-[i18n.mjs](../src/i18n.mjs) 提供英文、简体中文、繁体中文、日文和德文，通过英文文案键和 `{name}` 占位符生成提示。插件加载及每次问答、授权、模型读取、用量读取、签到和请求转发时，都会读取 Magpie 配置目录中 `settings.json` 的 `lang`，运行中修改语言无需重启插件。
+[i18n/translate.mjs](../src/i18n/translate.mjs) 提供英文、简体中文、繁体中文、日文和德文，通过英文文案键和 `{name}` 占位符生成提示。插件加载及每次问答、授权、模型读取、用量读取、签到和请求转发时，都会读取 Magpie 配置目录中 `settings.json` 的 `lang`，运行中修改语言无需重启插件。
 
 登录方式通过 `labels`、问题通过 `messages`、选择项通过 `labels` 提供全部翻译。插件选项同时提供 `labels`、`descriptions` 和 `confirms`。这些都是 Magpie 支持的字段，界面按当前语言选择，因此 `system` 模式和界面语言切换也能正确显示这些文案。初始问题只保存原文，提问时才翻译，避免模块加载阶段将问题固定成英文；缓存的登录失败也保存文案键和参数，使用时重新翻译。
 
-用量、签到结果、错误和输入占位符按读取到的语言设置生成。`system` 模式通过 [locale.mjs](../src/locale.mjs) 异步查询系统显示语言：Windows 读取 PowerShell 的 UI culture，macOS 读取 AppleLanguages，其他系统读取语言环境变量；查询失败时使用 Intl 的系统语言。系统语言缓存一分钟，未知语言或设置文件读取失败时使用英文。宿主进程与浏览器不在同一台机器，或浏览器通过 URL 单独覆盖语言时，单一字符串仍遵循宿主设置；多语言字段由浏览器选择。
+用量、签到结果、错误和输入占位符按读取到的语言设置生成。`system` 模式通过 [i18n/locale.mjs](../src/i18n/locale.mjs) 异步查询系统显示语言：Windows 读取 PowerShell 的 UI culture，macOS 读取 AppleLanguages，其他系统读取语言环境变量；查询失败时使用 Intl 的系统语言。系统语言缓存一分钟，未知语言或设置文件读取失败时使用英文。宿主进程与浏览器不在同一台机器，或浏览器通过 URL 单独覆盖语言时，单一字符串仍遵循宿主设置；多语言字段由浏览器选择。
 
 每次操作通过 AsyncLocalStorage 保存语言，内部请求和回调共用同一份语言上下文。操作进行中修改设置时，旧操作保持原语言，下一次操作使用新设置，避免并发账号串用语言。问题返回后才执行的校验回调也保留该问题的语言。缓存的默认错误原因保存文案键和参数，各语言的提示分别生成对应原因。
 
@@ -328,27 +328,23 @@ nonce 是 8 位十六进制字符串，按 ASCII 字符拼接；难度按比特�
 
 ## 源码和接口索引
 
-| 文件 | 职责 |
-| --- | --- |
-| `index.mjs` | 插件入口、选项、钩子、账号写回 |
-| `src/api/transport.mjs` | HTTP 信封、超时、取消、单层重试和验证错误 |
-| `src/api/account.mjs` / `tokens.mjs` / `models.mjs` / `checkin.mjs` | 按职责拆分的具体接口与响应解析 |
-| `src/api/version.mjs` | 已验证的接口版本边界 |
-| `src/signin.mjs` / `src/login-survey.mjs` / `src/session.mjs` | 登录提问、站点快照、问答中的创建记录 |
-| `src/keys.mjs` | 共用 token 选择、明文读取、集中创建和 key 检查 |
-| `src/state.mjs` / `src/sync.mjs` | 账号视图、分组同步 |
-| `src/cache.mjs` / `src/site-info.mjs` | 并发缓存、凭据分区、共用站点设置和定价 |
-| `src/async.mjs` | 并发上限和一组操作的时间预算 |
-| `src/models.mjs` / `src/protocols.mjs` | 模型发现、模型身份、协议选择和 SDK 声明 |
-| `src/fetch.mjs` | 站点 URL、认证头和裸模型名还原 |
-| `src/usage.mjs` / `src/quota.mjs` / `src/util.mjs` | 钱包显示、共用货币换算、URL 和脱敏工具 |
-| `src/checkin.mjs` / `src/runanytime.mjs` | 签到结果、验证处理、PoW |
-| `src/sites.mjs` / `src/hyxware.mjs` / `src/agentrouter.mjs` | 主机分派和特化流程 |
-| `src/i18n.mjs` | 提示文案和语言选择 |
-| `src/locale.mjs` | 异步读取和缓存系统显示语言 |
-| `scripts/` / `test/` | 插件检查、凭据扫描、联调和回归测试 |
+[index.mjs](../index.mjs) 是插件入口，负责选项声明、宿主钩子和账号写回。业务模块按功能放在 `src` 的九个目录中，目录内的模块通过具体文件路径导入。
 
-`cache.mjs` 会合并同一缓存项的进行中读取，失效前启动的旧请求不会重新写回缓存。站点设置跨账号复用；定价、账号模型列表、用量和 token 详情按凭据与用户 ID 分区。缓存键和登录会话标识使用 SHA-256，字段采用结构化编码，避免分隔符碰撞及保留原始凭据。
+| 目录 | 模块 | 职责 |
+| --- | --- | --- |
+| `src/api/` | [transport.mjs](../src/api/transport.mjs)、[version.mjs](../src/api/version.mjs)、[account.mjs](../src/api/account.mjs)、[tokens.mjs](../src/api/tokens.mjs)、[models.mjs](../src/api/models.mjs)、[checkin.mjs](../src/api/checkin.mjs) | 封装 HTTP 请求、响应解析、超时、取消、重试和验证错误，按版本选择具体接口。 |
+| `src/auth/` | [signin.mjs](../src/auth/signin.mjs)、[survey.mjs](../src/auth/survey.mjs)、[session.mjs](../src/auth/session.mjs) | 收集登录信息、读取站点快照，记录问答期间的 token 创建结果。 |
+| `src/account/` | [state.mjs](../src/account/state.mjs)、[keys.mjs](../src/account/keys.mjs)、[sync.mjs](../src/account/sync.mjs) | 读取已保存账号，选择、读取、创建和检查分组 key，同步账号分组状态。 |
+| `src/provider/` | [models.mjs](../src/provider/models.mjs)、[protocols.mjs](../src/provider/protocols.mjs)、[fetch.mjs](../src/provider/fetch.mjs) | 发现模型、生成模型 ID、选择协议和 SDK，改写推理请求的站点地址、认证头和模型名。 |
+| `src/checkin/` | [service.mjs](../src/checkin/service.mjs)、[runanytime.mjs](../src/checkin/runanytime.mjs) | 执行签到、处理验证要求和签到结果，计算 RunAnyTime 的 PoW 答案。 |
+| `src/usage/` | [wallet.mjs](../src/usage/wallet.mjs)、[quota.mjs](../src/usage/quota.mjs) | 读取用量、生成钱包卡片，按站点设置换算和格式化额度。 |
+| `src/sites/` | [registry.mjs](../src/sites/registry.mjs)、[info.mjs](../src/sites/info.mjs)、[hyxware.mjs](../src/sites/hyxware.mjs)、[agentrouter.mjs](../src/sites/agentrouter.mjs) | 按主机选择站点适配器，处理分组和 token 差异，缓存站点设置及定价。 |
+| `src/i18n/` | [translate.mjs](../src/i18n/translate.mjs)、[locale.mjs](../src/i18n/locale.mjs) | 保存翻译文案、选择操作语言，异步读取和缓存系统显示语言。 |
+| `src/shared/` | [cache.mjs](../src/shared/cache.mjs)、[async.mjs](../src/shared/async.mjs)、[util.mjs](../src/shared/util.mjs) | 提供各功能共用的缓存、并发控制、时间预算、URL 处理和凭据脱敏工具。 |
+
+`api` 中的模块负责发送具体接口请求；登录、账号同步、模型发现和签到等流程由对应功能目录组织。站点分组及 token 的特殊规则放在 `sites`，仅影响签到的 RunAnyTime PoW 放在 `checkin`。开发脚本和回归测试分别位于 `scripts/` 和 `test/`。
+
+[shared/cache.mjs](../src/shared/cache.mjs) 会合并同一缓存项的进行中读取，失效前启动的旧请求不会重新写回缓存。站点设置跨账号复用；定价、账号模型列表、用量和 token 详情按凭据与用户 ID 分区。缓存键和登录会话标识使用 SHA-256，字段采用结构化编码，避免分隔符碰撞及保留原始凭据。
 
 | 接口 | 使用场景 |
 | --- | --- |

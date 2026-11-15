@@ -4,10 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { buildModels, discover } from "../src/models.mjs";
-import { keysSoFar, nextQuestion, signIn } from "../src/signin.mjs";
-import { siteFor } from "../src/sites.mjs";
-import { syncAccount } from "../src/sync.mjs";
+import { buildModels, discover } from "../src/provider/models.mjs";
+import { keysSoFar, nextQuestion, signIn } from "../src/auth/signin.mjs";
+import { siteFor } from "../src/sites/registry.mjs";
+import { syncAccount } from "../src/account/sync.mjs";
 import { ACCESS_TOKEN, DEFAULT_KEY, VIP_KEY } from "./mock-newapi.mjs";
 
 let sequence = 0;

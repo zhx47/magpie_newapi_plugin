@@ -1,8 +1,8 @@
 // 按主机名选择站点适配器，处理分组和 token 接口的差异。
 // 未匹配的站点使用通用 New API 接口。
 
-import { getUserGroups } from "./api/account.mjs";
-import { listTokens } from "./api/tokens.mjs";
+import { getUserGroups } from "../api/account.mjs";
+import { listTokens } from "../api/tokens.mjs";
 import { HOSTS as HYXWARE_HOSTS, groupsServed, readTokens as readHyxwareTokens } from "./hyxware.mjs";
 import * as agentrouter from "./agentrouter.mjs";
 

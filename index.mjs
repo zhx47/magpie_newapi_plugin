@@ -1,15 +1,15 @@
 // OpenCode v1 插件入口。每个账号保存一个站点的分组、key 和显示设置。
 
 import { ChallengeError, isAuthError } from "./src/api/transport.mjs";
-import { blockedResult, pressCheckin } from "./src/checkin.mjs";
-import { makeFetch } from "./src/fetch.mjs";
-import { buildModels, discover } from "./src/models.mjs";
-import { PROVIDER, nextQuestion, signIn } from "./src/signin.mjs";
-import { accountOf, groupsOf, runtimeMd } from "./src/state.mjs";
-import { caches } from "./src/cache.mjs";
-import { syncAccount } from "./src/sync.mjs";
-import { buildUsage } from "./src/usage.mjs";
-import { errorText, t, withLanguage, words } from "./src/i18n.mjs";
+import { blockedResult, pressCheckin } from "./src/checkin/service.mjs";
+import { makeFetch } from "./src/provider/fetch.mjs";
+import { buildModels, discover } from "./src/provider/models.mjs";
+import { PROVIDER, nextQuestion, signIn } from "./src/auth/signin.mjs";
+import { accountOf, groupsOf, runtimeMd } from "./src/account/state.mjs";
+import { caches } from "./src/shared/cache.mjs";
+import { syncAccount } from "./src/account/sync.mjs";
+import { buildUsage } from "./src/usage/wallet.mjs";
+import { errorText, t, withLanguage, words } from "./src/i18n/translate.mjs";
 
 const pkg = {
   name: "New API",

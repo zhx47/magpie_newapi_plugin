@@ -1,11 +1,11 @@
 // 登录问答共用的站点快照；多轮提问只查询一次。
-import { getUserSelf } from "./api/account.mjs";
-import { isAuthError } from "./api/transport.mjs";
-import { readStatus, readPricing } from "./site-info.mjs";
-import { TtlCache, cacheKey } from "./cache.mjs";
-import { normalizeBase } from "./util.mjs";
-import { keysFromTokens } from "./keys.mjs";
-import { groupsFromTokens, readSiteGroups, readTokenList } from "./sites.mjs";
+import { getUserSelf } from "../api/account.mjs";
+import { isAuthError } from "../api/transport.mjs";
+import { readStatus, readPricing } from "../sites/info.mjs";
+import { TtlCache, cacheKey } from "../shared/cache.mjs";
+import { normalizeBase } from "../shared/util.mjs";
+import { keysFromTokens } from "../account/keys.mjs";
+import { groupsFromTokens, readSiteGroups, readTokenList } from "../sites/registry.mjs";
 
 // 多轮问答复用查询结果，避免每次提问都重新读取站点。
 const surveys = new TtlCache(60_000);

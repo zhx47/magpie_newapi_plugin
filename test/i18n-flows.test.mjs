@@ -6,13 +6,13 @@ import { test } from "node:test";
 
 import { NewAPI } from "../index.mjs";
 import { newapiFetch } from "../src/api/transport.mjs";
-import { blockedResult, pressCheckin } from "../src/checkin.mjs";
-import { makeFetch } from "../src/fetch.mjs";
-import { errorText, LANGS, locale, setLocale, stringsOf, stringKeys, t, withLanguage } from "../src/i18n.mjs";
-import { formatQuota, quotaInfo, quotaUnit } from "../src/quota.mjs";
-import { readAccount, walletWindow } from "../src/usage.mjs";
-import { nextQuestion } from "../src/signin.mjs";
-import { catalogId, displayName } from "../src/models.mjs";
+import { blockedResult, pressCheckin } from "../src/checkin/service.mjs";
+import { makeFetch } from "../src/provider/fetch.mjs";
+import { errorText, LANGS, locale, setLocale, stringsOf, stringKeys, t, withLanguage } from "../src/i18n/translate.mjs";
+import { formatQuota, quotaInfo, quotaUnit } from "../src/usage/quota.mjs";
+import { readAccount, walletWindow } from "../src/usage/wallet.mjs";
+import { nextQuestion } from "../src/auth/signin.mjs";
+import { catalogId, displayName } from "../src/provider/models.mjs";
 import { ACCESS_TOKEN, DEFAULT_KEY } from "./mock-newapi.mjs";
 
 function fixture(ctx) {

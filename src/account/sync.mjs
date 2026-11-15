@@ -1,12 +1,12 @@
 // 同步分组、补充 key 并校验状态；所有请求共用一个可取消的时间预算。
-import { getUserSelf } from "./api/account.mjs";
-import { readStatus } from "./site-info.mjs";
+import { getUserSelf } from "../api/account.mjs";
+import { readStatus } from "../sites/info.mjs";
 import { checkKey, createKeys, keysFromTokens } from "./keys.mjs";
-import { accountGroups, groupsFromTokens, readSiteGroups, readTokenList, siteFor } from "./sites.mjs";
+import { accountGroups, groupsFromTokens, readSiteGroups, readTokenList, siteFor } from "../sites/registry.mjs";
 import { groupsOf } from "./state.mjs";
-import { TtlCache, cacheKey } from "./cache.mjs";
-import { sortGroups } from "./util.mjs";
-import { mapLimited, withBudget } from "./async.mjs";
+import { TtlCache, cacheKey } from "../shared/cache.mjs";
+import { sortGroups } from "../shared/util.mjs";
+import { mapLimited, withBudget } from "../shared/async.mjs";
 
 export const SYNC_EVERY_MS = 10 * 60_000;
 const lastSync = new TtlCache(SYNC_EVERY_MS);

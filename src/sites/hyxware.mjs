@@ -1,11 +1,11 @@
 // hyxware 的 token 列表缺少分组和额度，需要读取详情补全。
 // 详情中的 group 与 groups 合并去重后，按每个支持的分组展开为一条 token。
 
-import { listTokens, revealTokenKeys, tokenUsable } from "./api/tokens.mjs";
-import { newapiFetch } from "./api/transport.mjs";
-import { TtlCache, cacheKey } from "./cache.mjs";
-import { mapLimited } from "./async.mjs";
-import { isMaskedKey } from "./util.mjs";
+import { listTokens, revealTokenKeys, tokenUsable } from "../api/tokens.mjs";
+import { newapiFetch } from "../api/transport.mjs";
+import { TtlCache, cacheKey } from "../shared/cache.mjs";
+import { mapLimited } from "../shared/async.mjs";
+import { isMaskedKey } from "../shared/util.mjs";
 
 /** 使用此适配器的主机名。 */
 export const HOSTS = ["hyxware.com"];

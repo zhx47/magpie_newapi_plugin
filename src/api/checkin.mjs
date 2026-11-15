@@ -1,7 +1,7 @@
 // 签到状态、PoW 题目与签到提交接口。
 import { ApiError, ChallengeError, isAuthError, newapiFetch } from "./transport.mjs";
-import { parseChallenge } from "../runanytime.mjs";
-import { t } from "../i18n.mjs";
+import { parseChallenge } from "../checkin/runanytime.mjs";
+import { t } from "../i18n/translate.mjs";
 
 /** GET /api/user/checkin：签到开关和当天状态。 */
 export async function getCheckinStatus(base, token, userId, opts = {}) {

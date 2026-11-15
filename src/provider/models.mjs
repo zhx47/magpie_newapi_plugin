@@ -1,13 +1,13 @@
 // 读取站点模型，并生成包含站点、分组和协议信息的 Magpie 模型条目。
 
 import { chooseProtocols, isChatEndpoint, labelOf, protocolSuffix, wireId } from "./protocols.mjs";
-import { cacheKey, caches } from "./cache.mjs";
-import { groupsOf } from "./state.mjs";
-import { readPricing } from "./site-info.mjs";
-import { listModelsForKey, listUserModels } from "./api/models.mjs";
-import { sortGroups } from "./util.mjs";
-import { numberText } from "./i18n.mjs";
-import { mapLimited } from "./async.mjs";
+import { cacheKey, caches } from "../shared/cache.mjs";
+import { groupsOf } from "../account/state.mjs";
+import { readPricing } from "../sites/info.mjs";
+import { listModelsForKey, listUserModels } from "../api/models.mjs";
+import { sortGroups } from "../shared/util.mjs";
+import { numberText } from "../i18n/translate.mjs";
+import { mapLimited } from "../shared/async.mjs";
 
 const NPM = {
   chat: "@ai-sdk/openai-compatible",

@@ -5,8 +5,8 @@ import path from "node:path";
 import { test } from "node:test";
 
 import { NewAPI } from "../index.mjs";
-import { languageOf, LANGS, locale, normalizeLang, setLocale, stringKeys, stringsOf, t } from "../src/i18n.mjs";
-import { nextQuestion, signIn } from "../src/signin.mjs";
+import { languageOf, LANGS, locale, normalizeLang, setLocale, stringKeys, stringsOf, t } from "../src/i18n/translate.mjs";
+import { nextQuestion, signIn } from "../src/auth/signin.mjs";
 import { ACCESS_TOKEN, startNewAPI } from "./mock-newapi.mjs";
 
 function settingsDir(ctx) {

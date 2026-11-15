@@ -1,12 +1,12 @@
 // 将账号余额和已用额度合并为一个用量窗口，并提示需要处理的分组 key。
 
-import { getUserSelf } from "./api/account.mjs";
-import { caches, cacheKey } from "./cache.mjs";
-import { groupsMissing, groupsNeedingAttention, groupsOf } from "./state.mjs";
+import { getUserSelf } from "../api/account.mjs";
+import { caches, cacheKey } from "../shared/cache.mjs";
+import { groupsMissing, groupsNeedingAttention, groupsOf } from "../account/state.mjs";
 
 import { accountQuota, formatQuota, quotaAsNumber, quotaUnit } from "./quota.mjs";
-import { readStatus } from "./site-info.mjs";
-import { t } from "./i18n.mjs";
+import { readStatus } from "../sites/info.mjs";
+import { t } from "../i18n/translate.mjs";
 
 /** 用户余额缓存 30 秒，减少用量页面的重复请求。 */
 export async function readAccount(md, opts = {}) {

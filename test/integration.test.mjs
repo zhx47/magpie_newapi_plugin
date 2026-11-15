@@ -4,16 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { buildModels, discover } from "../src/models.mjs";
-import { makeFetch } from "../src/fetch.mjs";
-import { buildUsage } from "../src/usage.mjs";
-import { pressCheckin } from "../src/checkin.mjs";
+import { buildModels, discover } from "../src/provider/models.mjs";
+import { makeFetch } from "../src/provider/fetch.mjs";
+import { buildUsage } from "../src/usage/wallet.mjs";
+import { pressCheckin } from "../src/checkin/service.mjs";
 import { getCheckinStatus, postCheckin } from "../src/api/checkin.mjs";
 import { getUserGroups } from "../src/api/account.mjs";
-import { signIn, validateAccessToken } from "../src/signin.mjs";
-import { groupsOf, knownAccounts } from "../src/state.mjs";
-import { syncAccount } from "../src/sync.mjs";
-import { formatQuota, quotaAsNumber, quotaInfo } from "../src/quota.mjs";
+import { signIn, validateAccessToken } from "../src/auth/signin.mjs";
+import { groupsOf, knownAccounts } from "../src/account/state.mjs";
+import { syncAccount } from "../src/account/sync.mjs";
+import { formatQuota, quotaAsNumber, quotaInfo } from "../src/usage/quota.mjs";
 import { ACCESS_TOKEN, DEFAULT_KEY, SVIP_KEY, VIP_KEY, startNewAPI } from "./mock-newapi.mjs";
 
 /** 生成同时支持两个分组的聚合 token。 */

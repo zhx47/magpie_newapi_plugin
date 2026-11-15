@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cleanLabel, hashKey, hostOf, isMaskedKey, joinURL, maskSecret, normalizeBase, scrubSecrets, sortGroups } from "../src/util.mjs";
-import { formatQuota, quotaAsNumber, quotaInfo } from "../src/quota.mjs";
+import { cleanLabel, hashKey, hostOf, isMaskedKey, joinURL, maskSecret, normalizeBase, scrubSecrets, sortGroups } from "../src/shared/util.mjs";
+import { formatQuota, quotaAsNumber, quotaInfo } from "../src/usage/quota.mjs";
 
 test("normalizeBase strips API roots and trailing slashes", () => {
   assert.equal(normalizeBase("https://example.com/"), "https://example.com");

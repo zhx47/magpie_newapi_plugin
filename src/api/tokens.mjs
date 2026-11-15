@@ -1,9 +1,9 @@
 // token 列举、创建及明文 key 读取。
 import { ChallengeError, newapiFetch } from "./transport.mjs";
-import { isMaskedKey } from "../util.mjs";
+import { isMaskedKey } from "../shared/util.mjs";
 import { apiForVersion } from "./version.mjs";
-import { TtlCache, cacheKey } from "../cache.mjs";
-import { mapLimited } from "../async.mjs";
+import { TtlCache, cacheKey } from "../shared/cache.mjs";
+import { mapLimited } from "../shared/async.mjs";
 const methods = new TtlCache(10 * 60_000);
 const LIST_TIMEOUT = 10000;
 

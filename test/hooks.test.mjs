@@ -5,9 +5,9 @@ import path from "node:path";
 import { test } from "node:test";
 
 import plugin, { NewAPI } from "../index.mjs";
-import { signIn } from "../src/signin.mjs";
-import { caches } from "../src/cache.mjs";
-import { USER_AGENT } from "../src/util.mjs";
+import { signIn } from "../src/auth/signin.mjs";
+import { caches } from "../src/shared/cache.mjs";
+import { USER_AGENT } from "../src/shared/util.mjs";
 import { ACCESS_TOKEN, DEFAULT_KEY, VIP_KEY, startNewAPI } from "./mock-newapi.mjs";
 
 function tmpdir() {
@@ -575,7 +575,7 @@ test("a key is checked once, not again for each listing", async () => {
 
 test("a slow site does not push a listing past its budget", async () => {
   // 用较短的同步预算检查返回时间，无需等待宿主完整超时。
-  const { syncAccount } = await import("../src/sync.mjs");
+  const { syncAccount } = await import("../src/account/sync.mjs");
   const started = Date.now();
   const result = await syncAccount(
     { baseURL: "http://127.0.0.1:1", accessToken: "x", userId: "1", groups: {} },

@@ -4,7 +4,7 @@
 import http from "node:http";
 import { createHash } from "node:crypto";
 
-import { digestMatches } from "../src/runanytime.mjs";
+import { digestMatches } from "../src/checkin/runanytime.mjs";
 
 let mockSeq = 0;
 

@@ -1,10 +1,10 @@
 // 登录和同步共用的 token 选择、明文获取、创建和 key 校验。
-import { createToken, revealTokenKeys, tokenUsable } from "./api/tokens.mjs";
-import { ChallengeError, isAuthError } from "./api/transport.mjs";
-import { listModelsForKey } from "./api/models.mjs";
-import { readTokenList, siteFor } from "./sites.mjs";
-import { caches, cacheKey } from "./cache.mjs";
-import { cleanLabel, isMaskedKey, normalizeApiKey } from "./util.mjs";
+import { createToken, revealTokenKeys, tokenUsable } from "../api/tokens.mjs";
+import { ChallengeError, isAuthError } from "../api/transport.mjs";
+import { listModelsForKey } from "../api/models.mjs";
+import { readTokenList, siteFor } from "../sites/registry.mjs";
+import { caches, cacheKey } from "../shared/cache.mjs";
+import { cleanLabel, isMaskedKey, normalizeApiKey } from "../shared/util.mjs";
 
 /** 普通站点每组选择 ID 最大的可用 token；适配器在传入前处理自己的选取规则。 */
 export function selectTokens(tokens, groups, defaultGroup = "default") {

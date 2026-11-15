@@ -1,8 +1,8 @@
 // AgentRouter 按当前用户组控制权限。忽略 token 的 group，按列表顺序选第一个可用 token。
 
-import { createToken, listTokens, revealTokenKeys, tokenUsable } from "./api/tokens.mjs";
-import { getUserSelf } from "./api/account.mjs";
-import { isMaskedKey } from "./util.mjs";
+import { createToken, listTokens, revealTokenKeys, tokenUsable } from "../api/tokens.mjs";
+import { getUserSelf } from "../api/account.mjs";
+import { isMaskedKey } from "../shared/util.mjs";
 
 export const requiresSelf = true;
 export const HOSTS = ["agentrouter.org", "ps.air-outer.com"];

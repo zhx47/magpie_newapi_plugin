@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { isMaskedKey, normalizeApiKey, normalizeBase, sortGroups } from "./util.mjs";
+import { isMaskedKey, normalizeApiKey, normalizeBase, sortGroups } from "../shared/util.mjs";
 
 // 分组 key 与账号视图
 

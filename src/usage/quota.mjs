@@ -1,5 +1,5 @@
 // 额度、货币与本地化显示。
-import { numberText, t } from "./i18n.mjs";
+import { numberText, t } from "../i18n/translate.mjs";
 
 /** 将新读取的站点设置与账号保存的设置合并，用量和签到共用同一换算规则。 */
 export function accountQuota(saved, fresh) {

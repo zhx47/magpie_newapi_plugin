@@ -1,13 +1,13 @@
 // 登录问答与账号生成。访问令牌用于管理接口，各分组 API key 用于推理。
 // 先读取账号、分组和已有 token，再创建或询问缺少的 key。
 
-import { cleanLabel, hostOf, isMaskedKey, normalizeApiKey, normalizeBase, sortGroups } from "./util.mjs";
-import { groupsOf, knownAccounts, savedAccount } from "./state.mjs";
-import { checkKey, createKeys } from "./keys.mjs";
-import { survey } from "./login-survey.mjs";
-import { accountGroups } from "./sites.mjs";
+import { cleanLabel, hostOf, isMaskedKey, normalizeApiKey, normalizeBase, sortGroups } from "../shared/util.mjs";
+import { groupsOf, knownAccounts, savedAccount } from "../account/state.mjs";
+import { checkKey, createKeys } from "../account/keys.mjs";
+import { survey } from "./survey.mjs";
+import { accountGroups } from "../sites/registry.mjs";
 import { createdIn, forgetLogin, loginKey, markAsked, wasAsked } from "./session.mjs";
-import { bindLanguage, errorText, t, withLanguage, words } from "./i18n.mjs";
+import { bindLanguage, errorText, t, withLanguage, words } from "../i18n/translate.mjs";
 
 const PROVIDER = "newapi";
 

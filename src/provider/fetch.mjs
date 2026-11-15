@@ -2,9 +2,9 @@
 // 解码分组和模型，恢复上游模型名，并使用分组 key 设置协议所需的认证头。
 
 import { authStyleOf, geminiModelSegment, parseWireId } from "./protocols.mjs";
-import { groupsOf } from "./state.mjs";
-import { USER_AGENT } from "./util.mjs";
-import { errorText, t } from "./i18n.mjs";
+import { groupsOf } from "../account/state.mjs";
+import { USER_AGENT } from "../shared/util.mjs";
+import { errorText, t } from "../i18n/translate.mjs";
 
 /** 从 Gemini 路径或 JSON 正文读取分组与模型，未找到时返回 null。 */
 export function readTarget(pathname, bodyText) {

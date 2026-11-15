@@ -7,12 +7,12 @@ import { apiForVersion } from "../src/api/version.mjs";
 import { revealTokenKeys, tokenUsable } from "../src/api/tokens.mjs";
 import { getUserGroups } from "../src/api/account.mjs";
 import { newapiFetch } from "../src/api/transport.mjs";
-import { TtlCache, cacheKey, caches } from "../src/cache.mjs";
-import { createKeys, keysFromTokens, checkKey } from "../src/keys.mjs";
-import { readAccount } from "../src/usage.mjs";
-import { readPricing } from "../src/site-info.mjs";
-import { syncAccount } from "../src/sync.mjs";
-import { readTokens as readHyxwareTokens } from "../src/hyxware.mjs";
+import { TtlCache, cacheKey, caches } from "../src/shared/cache.mjs";
+import { createKeys, keysFromTokens, checkKey } from "../src/account/keys.mjs";
+import { readAccount } from "../src/usage/wallet.mjs";
+import { readPricing } from "../src/sites/info.mjs";
+import { syncAccount } from "../src/account/sync.mjs";
+import { readTokens as readHyxwareTokens } from "../src/sites/hyxware.mjs";
 import { ACCESS_TOKEN, DEFAULT_KEY, startNewAPI } from "./mock-newapi.mjs";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });

@@ -9,7 +9,7 @@ import {
   parseWireId,
   protocolOf,
   wireId,
-} from "../src/protocols.mjs";
+} from "../src/provider/protocols.mjs";
 
 test("endpoint types map to Magpie protocols", () => {
   assert.equal(protocolOf("openai"), "chat");

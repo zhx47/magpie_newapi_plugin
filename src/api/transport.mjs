@@ -1,8 +1,8 @@
 // New API 管理接口及模型列表的 HTTP 封装。
 // 管理接口可能用 HTTP 200 返回 success: false，因此同时检查状态码和响应内容。
 
-import { USER_AGENT, joinURL } from "../util.mjs";
-import { errorText, t } from "../i18n.mjs";
+import { USER_AGENT, joinURL } from "../shared/util.mjs";
+import { errorText, t } from "../i18n/translate.mjs";
 
 // 宿主的模型读取有整体超时，单次请求需要预留其他分组的读取时间。
 const DEFAULT_TIMEOUT = 8000;

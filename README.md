@@ -85,6 +85,23 @@ newapi/example.com/vip/gpt-5
 
 ## 开发检查
 
+`index.mjs` 是插件入口，`src` 按功能分为九个目录：
+
+```text
+src/
+├── api/       # HTTP 请求、具体接口、版本判断
+├── auth/      # 登录提问、站点快照、登录会话
+├── account/   # 账号状态、分组 key、同步
+├── provider/  # 模型发现、协议选择、推理请求转发
+├── checkin/   # 签到流程、RunAnyTime PoW
+├── usage/     # 钱包显示、额度换算
+├── sites/     # 站点适配、设置与定价缓存
+├── i18n/      # 翻译、语言选择
+└── shared/    # 缓存、并发控制、共用工具
+```
+
+各模块的职责和接口见 [源码和接口索引](docs/plugin.md#源码和接口索引)。
+
 开发脚本使用 Node.js 内置模块，无需安装第三方依赖。CI 使用 Node.js 20。
 
 ```sh

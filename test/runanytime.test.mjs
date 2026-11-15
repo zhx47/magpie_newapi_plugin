@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 
-import { NONCE_DIGITS, digestMatches, isRunAnyTimeSite, parseChallenge, solveChallenge, PowError } from "../src/runanytime.mjs";
+import { NONCE_DIGITS, digestMatches, isRunAnyTimeSite, parseChallenge, solveChallenge, PowError } from "../src/checkin/runanytime.mjs";
 
 test("digestMatches 数的是开头的 0 比特", () => {
   const zeros = (n) => Buffer.from([...Array(32)].map((_, i) => (i < n ? 0 : 0xff)));

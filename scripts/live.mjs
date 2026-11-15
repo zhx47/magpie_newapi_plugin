@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { NewAPI } from "../index.mjs";
-import { signIn } from "../src/signin.mjs";
+import { signIn } from "../src/auth/signin.mjs";
 
 /** 读取包目录的 .env，不覆盖已有环境变量。 */
 function loadEnv(file) {
