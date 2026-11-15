@@ -41,79 +41,17 @@ export function protocolOf(type) {
   return "";
 }
 
-function claudeLike(model) {
-  return /^(claude|anthropic)[-_. ]?/i.test(String(model ?? ""));
-}
-
-function gpt5Like(model) {
-  return /^(gpt-5|codex|o[1-9](\b|[-_.]))/i.test(String(model ?? ""));
-}
-
-function geminiLike(model) {
-  return /^gemini[-_. ]?/i.test(String(model ?? ""));
-}
-
 /**
- * 按模型类型和用户选项排列协议，首项是默认协议。
- * 缺少可识别的端点信息时尝试 Chat；exposeAllProtocols 决定是否返回全部协议。
+ * 只按上游模型名前缀选择默认协议，不受站点上报的端点限制。
+ * 模型只保留一个条目；可手动切换哪些协议由 Magpie 宿主决定。
  */
-export function chooseProtocols(endpoints, model, options = {}) {
-  const list = Array.isArray(endpoints) ? endpoints : [];
-  const protos = [];
-  const push = (p) => {
-    if (p && !protos.includes(p)) protos.push(p);
-  };
-
-  const mapped = list.map(protocolOf);
-  const has = (p) => mapped.includes(p);
-
-  const preferAnthropic = options.preferAnthropic !== false;
-  const preferResponses = options.preferResponses !== false;
-
-  // 支持 Messages 时按选项优先用于 Claude，以保留 thinking 和 cache_control。
-  if (preferAnthropic && has("anthropic") && (claudeLike(model) || !has("chat"))) push("anthropic");
-  // 支持 Responses 时按选项优先用于 GPT-5 类模型。
-  if (preferResponses && has("responses") && (gpt5Like(model) || !has("chat"))) push("responses");
-  // 未触发上述偏好时，优先使用 Chat。
-  if (has("chat")) push("chat");
-  if (has("responses")) push("responses");
-  if (has("anthropic")) push("anthropic");
-  // Gemini 排在其他协议之后，保留 Chat 等协议作为默认。
-  if (has("gemini")) push("gemini");
-
-  if (!protos.length) push("chat"); // 无可识别的端点信息时尝试 Chat。
-
-  // 列出全部协议时，Gemini 类模型将原生 Gemini 协议移到首项。
-  if (!options.exposeAllProtocols) return protos.slice(0, 1);
-  if (geminiLike(model) && has("gemini")) {
-    const i = protos.indexOf("gemini");
-    if (i > 0) {
-      protos.splice(i, 1);
-      protos.unshift("gemini");
-    }
-  }
-  return protos;
-}
-
-/** 首选协议无后缀，其余协议使用独立的 catalog ID 后缀。 */
-export function protocolSuffix(proto) {
-  return proto ? `@${proto}` : "";
-}
-
-/** 协议的短标签，显示在模型名里。 */
-export function labelOf(proto) {
-  switch (proto) {
-    case "chat":
-      return "";
-    case "responses":
-      return "Responses";
-    case "anthropic":
-      return "Messages";
-    case "gemini":
-      return "Gemini";
-    default:
-      return "";
-  }
+export function chooseProtocols(model) {
+  const name = String(model ?? "").toLowerCase();
+  const preferred = /^(gpt-5|gpt-6)/.test(name) ? "responses"
+    : name.startsWith("claude") ? "anthropic"
+    : name.startsWith("gemini") ? "gemini"
+    : "chat";
+  return [preferred];
 }
 
 /** 将分组和上游模型名编码为 api.id，避免名称中的斜杠等字符破坏 URL 路径。 */

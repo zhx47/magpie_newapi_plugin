@@ -39,7 +39,11 @@ newapi/example.com/vip/gpt-5
 
 模型名称同时显示站点、分组和倍率。同一站点、同一分组的多个账号可以共用一个模型条目；请求仍使用当前账号自己的地址和 key。
 
-插件按站点公开的端点信息选择 Chat Completions、OpenAI Responses、Anthropic Messages 或 Gemini。默认优先为 Claude 选择 Messages，为 GPT-5、Codex 和 o 系模型选择 Responses；没有端点信息时使用 Chat Completions。也可以开启“列出所有协议”，手动选择协议变体。
+默认协议只按上游模型名选择，不受站点上报的端点限制：`gpt-5`、`gpt-6` 开头使用 Responses，`claude` 开头使用 Anthropic Messages，`gemini` 开头使用 Gemini，其他名称使用 Chat Completions；匹配不区分大小写。
+
+每个模型只保留一个条目，通过现有的 `api.npm` 字段向 Magpie 声明默认协议。站点只上报 Chat 或没有端点信息时，也按上述模型名前缀选择；接口是否可用以站点实际响应为准。
+
+手动切换的选项由 Magpie 宿主决定。当前上游面板没有提供插件 Gemini 的切换入口，因此仅修改插件无法实现同一模型条目下四种协议都可切换。插件没有增加宿主不识别的字段，也没有生成多个协议变体。
 
 ## 余额与签到
 
@@ -56,9 +60,6 @@ newapi/example.com/vip/gpt-5
 | 选项 | 默认 | 作用 |
 | --- | --- | --- |
 | `auto-create-keys` | 关闭 | 后续同步时为缺 key 的分组尝试创建站点 token。首次登录是否创建由登录提问决定。 |
-| `expose-all-protocols` | 关闭 | 为一个模型列出多个协议变体。 |
-| `prefer-responses` | 开启 | 站点支持时，优先为 GPT-5、Codex 和 o 系模型选择 Responses。 |
-| `prefer-anthropic` | 开启 | 站点支持时，优先为 Claude 模型选择 Messages。 |
 
 开启自动创建会在站点写入名为 `magpie-...` 的 token。只想使用已有 key 时，保持关闭，并在登录时选择手动填写。
 
@@ -79,7 +80,7 @@ newapi/example.com/vip/gpt-5
 | 登录时访问令牌被拒 | 确认填写的是管理访问令牌，并检查站点权限及 User id。 |
 | 某个分组没有模型或提示缺 key | 重新登录选择这个账号，补充该分组的 key；确认 key 在站点上可用。 |
 | 签到提示需要验证 | 到站点完成签到。站点验证设置变化后，可以重新登录更新账号状态。 |
-| 模型没有正确的协议变体 | 确认站点公开端点信息；信息不可读时插件按 Chat 处理。 |
+| 默认协议不适合当前站点 | 查看 Magpie 对该模型提供的协议选项；当前插件不能补齐上游面板缺少的切换入口。 |
 
 完整的功能说明、接口流程、账号结构和当前限制见 [功能与实现文档](docs/plugin.md)。
 

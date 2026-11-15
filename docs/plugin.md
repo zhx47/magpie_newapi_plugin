@@ -156,7 +156,7 @@ HTTP 重试只位于 [api/transport.mjs](../src/api/transport.mjs)：GET 的连�
 
 [provider/models.mjs](../src/provider/models.mjs) 从已保存分组中的可用 key 出发，读取 `/api/pricing` 和各分组的 `/v1/models`，不再读取未使用的站点状态。部分分组读不到模型时尝试账号级 `/api/user/models`。不带分组参数的账号列表可能是多个分组的并集，无法精确证明某个 key 的模型权限，最终请求仍以站点响应为准。
 
-公开端点信息用于判断协议和过滤非对话模型。只提供 embeddings、图片、视频或 rerank 等端点的模型不会进入对话列表；端点信息不可读时按 Chat Completions 处理。
+公开端点信息用于过滤非对话模型，不决定默认协议。只提供 embeddings、图片、视频或 rerank 等端点的模型不会进入对话列表；端点信息不可读时仍按模型名前缀选择默认协议。
 
 ### 模型身份
 
@@ -166,7 +166,7 @@ HTTP 重试只位于 [api/transport.mjs](../src/api/transport.mjs)：GET 的连�
 
 ### 协议规则
 
-[provider/protocols.mjs](../src/provider/protocols.mjs) 先把站点端点名称映射成协议，再根据选项排序：
+[provider/protocols.mjs](../src/provider/protocols.mjs) 按模型名前缀选择一个默认对话协议：
 
 | 协议 | SDK 声明 | 站点 API 前缀 |
 | --- | --- | --- |
@@ -175,11 +175,11 @@ HTTP 重试只位于 [api/transport.mjs](../src/api/transport.mjs)：GET 的连�
 | Anthropic Messages | `@ai-sdk/anthropic` | `/v1` |
 | Gemini | `@ai-sdk/google` | `/v1beta` |
 
-默认在站点支持时优先为 Claude/Anthropic 名称的模型选择 Messages，为 GPT-5、Codex 和 o 系模型选择 Responses；否则按 Chat、Responses、Messages、Gemini 的可用顺序选择。没有端点信息时选择 Chat。
+`gpt-5`、`gpt-6` 开头默认 Responses，`claude` 开头默认 Anthropic Messages，`gemini` 开头默认 Gemini，其余默认 Chat。匹配不区分大小写，使用上游模型名，不移除站点自定义前缀。Codex、o 系及其他 GPT 名称按其余模型处理。
 
-开启 `expose-all-protocols` 后列出全部可用协议，首项保留无后缀 ID，其余使用 `@chat`、`@responses`、`@anthropic` 或 `@gemini`。Gemini 模型在该模式下优先排列 Gemini，所以切换模式可能改变无后缀 ID 对应的协议。
+每个模型保留一个无协议后缀的 ID，通过现有的 `api.npm` 字段声明默认协议。手动切换依赖上游 Magpie 已提供的入口：它按供应商登记的接口显示选项，而插件的 Google SDK 在宿主中映射为内部 Code Assist，当前面板没有把它作为 Gemini 切换选项显示。因此仅靠插件无法实现同一条目下四种协议都能切换。插件不声明 `also`，以免 Auto 保留客户端协议而改变默认行为，也不添加宿主未支持的字段。
 
-模型名称包括站点、分组、倍率及非 Chat 协议标签。上下文长度、能力、价格等元数据优先沿用宿主已知条目；没有时使用占位默认值。插件未把站点价格换算成完整的 SDK 计费元数据，默认价格为 0 不表示站点免费。
+模型名称包括站点、分组和倍率；协议变化不修改模型名称或 ID。上下文长度、能力、价格等元数据优先沿用宿主已知条目；没有时使用占位默认值。插件未把站点价格换算成完整的 SDK 计费元数据，默认价格为 0 不表示站点免费。
 
 ### 列表失败
 
@@ -191,7 +191,7 @@ HTTP 重试只位于 [api/transport.mjs](../src/api/transport.mjs)：GET 的连�
 
 1. 每次调用 `getAuth()` 读取当前账号，取出分组表。
 2. 从 JSON 的 `model` 或 Gemini URL 的模型段解析组名与裸模型名。
-3. 用 `ownURL` 把目标固定到当前账号的 `baseURL`，保留 `/v1` 或 `/v1beta` 后的路径及查询参数。
+3. 用 `ownURL` 把目标固定到当前账号的 `baseURL`。切换协议时按实际接口修正前缀：Gemini 操作使用 `/v1beta`，Chat、Responses 和 Messages 使用 `/v1`；保留部署子路径及查询参数。
 4. 已知分组缺 key 时返回 503；不改用其他组。未指定组或模型来自账号不认识的组时，使用该账号的可用默认组。
 5. 清除已有认证头、`Content-Length` 和 `Content-Encoding`，为目标协议设置分组 key。
 6. 只替换模型字段或 Gemini 模型路径，再调用底层 `fetch`，返回站点响应。
@@ -324,7 +324,7 @@ nonce 是 8 位十六进制字符串，按 ASCII 字符拼接；难度按比特�
 
 已识别的签到状态（已签到、未开启、验证码要求）使用插件翻译，GET 状态接口和 POST 提交接口的业务拒绝共用结果转换，兼容英文、简体及繁体中文返回值。无法识别的站点错误保留原始详情，附加本地化说明。连接失败、HTTP 错误、请求超时和取消也提供本地文案；超时与取消分别识别，取消后不重试。结构化错误没有消息时使用默认译文，不将整个 JSON 显示为错误。
 
-四个插件选项由 [index.mjs](../index.mjs) 声明：`auto-create-keys` 默认关闭，`expose-all-protocols` 默认关闭，`prefer-responses` 和 `prefer-anthropic` 默认开启。相关钩子每次从宿主读取当前值；选项含义见 [README](../README.md#插件选项)。
+[index.mjs](../index.mjs) 只声明 `auto-create-keys`，默认关闭。协议默认值按模型名前缀选择，旧的三个协议选项已移除，宿主中保存的旧值不再读取。相关钩子每次读取自动创建选项的当前值；含义见 [README](../README.md#插件选项)。
 
 ## 源码和接口索引
 
@@ -402,7 +402,7 @@ npm run live
 ## 当前限制
 
 - 每组只有一条 key。自动创建不能解决站点不允许读取 key 的问题；通用创建流程也没有保证所有魔改站点都能避免重复 token。
-- 无端点信息时选择 Chat；模型名带站点自定义前缀时，模型家族偏好规则可能无法匹配。Gemini 是否能用还取决于站点协议实现。
+- 模型名带站点自定义前缀时，默认协议规则可能无法匹配。手动切换选项受上游面板限制，不能保证四种协议都可选；实际接口是否可用也取决于站点实现。
 - 模型能力和费用元数据可能只是占位值，不能据此判断上下文上限、视觉能力或实际价格。
 - 通用同步没有自动替换已拒绝 key，也没有为 `tried` 的组无限重试创建；需要时重新登录补 key。
 - CF/Turnstile 检测是启发式分类，`captcha` 不等于文字验证码。持久 CF 签到标记需要重新登录清除；Turnstile 状态也可能需要重新登录刷新。

@@ -26,24 +26,6 @@ const OPTION_SPECS = [
     default: false,
     confirm: "This creates API tokens named magpie-... on your New API site.",
   },
-  {
-    key: "expose-all-protocols",
-    label: "List every protocol a model supports",
-    description: "Show a separate model for chat, Responses, Messages and Gemini when the site supports more than one.",
-    default: false,
-  },
-  {
-    key: "prefer-responses",
-    label: "Prefer Responses for GPT-5 and Codex models",
-    description: "Send GPT-5 class models on OpenAI's Responses API when the site offers it.",
-    default: true,
-  },
-  {
-    key: "prefer-anthropic",
-    label: "Prefer Messages for Claude models",
-    description: "Send Claude models on Anthropic's Messages API when the site offers it, keeping thinking and cache control.",
-    default: true,
-  },
 ];
 
 /** 生成供应商选项的当前文案和 Magpie 多语言字段。 */
@@ -84,9 +66,6 @@ function optionsOf(input) {
   const on = (key) => (typeof read?.[key] === "boolean" ? read[key] : OPTION_SPECS.find((o) => o.key === key)?.default === true);
   return {
     autoCreateKeys: on("auto-create-keys"),
-    exposeAllProtocols: on("expose-all-protocols"),
-    preferResponses: on("prefer-responses"),
-    preferAnthropic: on("prefer-anthropic"),
   };
 }
 

@@ -357,43 +357,6 @@ const STRINGS = {
     ja: "New API サイトに magpie-... という名前の API トークンを作成します。",
     de: "Dies erstellt API-Token namens magpie-... auf Ihrer New API-Seite.",
   },
-  "List every protocol a model supports": {
-    zh: "列出模型支持的每种协议",
-    "zh-TW": "列出模型支援的每種協定",
-    ja: "モデルが対応するすべてのプロトコルを一覧表示",
-    de: "Jedes unterstützte Protokoll eines Modells auflisten",
-  },
-  "Show a separate model for chat, Responses, Messages and Gemini when the site supports more than one.": {
-    zh: "站点支持多种协议时，为 chat、Responses、Messages、Gemini 各列一个模型。",
-    "zh-TW": "站點支援多種協定時，為 chat、Responses、Messages、Gemini 各列一個模型。",
-    ja: "サイトが複数のプロトコルに対応しているとき、chat・Responses・Messages・Gemini をそれぞれ別のモデルとして表示します。",
-    de: "Für Chat, Responses, Messages und Gemini je ein eigenes Modell anzeigen, wenn die Seite mehr als eines unterstützt.",
-  },
-  "Prefer Responses for GPT-5 and Codex models": {
-    zh: "GPT-5 与 Codex 类模型优先用 Responses",
-    "zh-TW": "GPT-5 與 Codex 類模型優先使用 Responses",
-    ja: "GPT-5 と Codex 系モデルは Responses を優先",
-    de: "Für GPT-5- und Codex-Modelle Responses bevorzugen",
-  },
-  "Send GPT-5 class models on OpenAI's Responses API when the site offers it.": {
-    zh: "站点提供 Responses 时，GPT-5 类模型走 OpenAI Responses API。",
-    "zh-TW": "站點提供 Responses 時，GPT-5 類模型走 OpenAI Responses API。",
-    ja: "サイトが提供していれば、GPT-5 系モデルを OpenAI の Responses API で送ります。",
-    de: "GPT-5-Klasse über OpenAIs Responses-API senden, wenn die Seite sie anbietet.",
-  },
-  "Prefer Messages for Claude models": {
-    zh: "Claude 类模型优先用 Messages",
-    "zh-TW": "Claude 類模型優先使用 Messages",
-    ja: "Claude 系モデルは Messages を優先",
-    de: "Für Claude-Modelle Messages bevorzugen",
-  },
-  "Send Claude models on Anthropic's Messages API when the site offers it, keeping thinking and cache control.": {
-    zh: "站点提供 Anthropic Messages 时，Claude 类模型走它，保留 thinking 与 cache_control。",
-    "zh-TW": "站點提供 Anthropic Messages 時，Claude 類模型走它，保留 thinking 與 cache_control。",
-    ja: "サイトが提供していれば、Claude 系モデルを Anthropic の Messages API で送り、thinking と cache_control を保ちます。",
-    de: "Claude-Modelle über Anthropics Messages-API senden, wenn die Seite sie anbietet – Thinking und Cache-Control bleiben erhalten.",
-  },
-
   "the request was cancelled": {
     zh: "请求已取消",
     "zh-TW": "請求已取消",

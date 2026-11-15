@@ -1,6 +1,6 @@
 // 读取站点模型，并生成包含站点、分组和协议信息的 Magpie 模型条目。
 
-import { chooseProtocols, isChatEndpoint, labelOf, protocolSuffix, wireId } from "./protocols.mjs";
+import { chooseProtocols, isChatEndpoint, wireId } from "./protocols.mjs";
 import { cacheKey, caches } from "../shared/cache.mjs";
 import { groupsOf } from "../account/state.mjs";
 import { readPricing } from "../sites/info.mjs";
@@ -29,25 +29,24 @@ export function catalogId(md, group, model, suffix = "") {
   return `${md.siteLabel}/${group}/${model}${suffix}`;
 }
 
-/** 显示模型、站点、分组、倍率及协议，例如 gpt-4o · acme · vip · ×0.8。 */
-export function displayName(siteLabel, model, group, ratio, proto) {
+/** 显示模型、站点、分组和倍率，例如 gpt-4o · acme · vip · ×0.8。 */
+export function displayName(siteLabel, model, group, ratio) {
   const bits = [model];
   if (siteLabel) bits.push(siteLabel);
   if (group) bits.push(group);
   if (ratio && Number(ratio) > 0) bits.push(`×${numberText(Number(ratio), { maximumFractionDigits: 20 })}`);
-  const label = labelOf(proto);
-  if (label) bits.push(label);
   return bits.join(" · ");
 }
 
 /** 生成 Magpie 模型条目。baseModel 提供宿主已有的上下文长度和能力默认值。 */
-function modelEntry({ catalogId: id, md, group, model, proto, ratio, baseModel }) {
+function modelEntry({ md, group, model, protocols, ratio, baseModel }) {
+  const proto = protocols[0];
   const apiId = wireId(group, model);
   const npm = NPM[proto] ?? NPM.chat;
   const url = baseForProtocol(md.baseURL, proto);
   const entry = {
-    id: id ?? catalogId(md, group, model),
-    name: displayName(md.siteLabel, model, group, ratio, proto),
+    id: catalogId(md, group, model),
+    name: displayName(md.siteLabel, model, group, ratio),
     api: { id: apiId, url, npm },
     limit: baseModel?.limit ?? { context: 0, output: 0 },
     capabilities: baseModel?.capabilities ?? {
@@ -153,15 +152,10 @@ export function buildModels({ md, groups, pricing, options = {} }) {
       // 排除仅支持嵌入、图片、视频或 rerank 的非对话模型。
       if (endpoints.length && !endpoints.some(isChatEndpoint)) continue;
 
-      const protos = chooseProtocols(endpoints, model, options);
-      for (let i = 0; i < protos.length; i++) {
-        const proto = protos[i];
-        // 首选协议保留原 ID，其他协议增加后缀，减少切换选项对已有模型选择的影响。
-        const suffix = i === 0 ? "" : protocolSuffix(proto);
-        const id = catalogId(md, group, model, suffix);
-        const baseModel = options.hostModels?.[catalogId(md, group, model)];
-        out[id] = modelEntry({ catalogId: id, md, group, model, proto, ratio, baseModel });
-      }
+      const protocols = chooseProtocols(model);
+      const id = catalogId(md, group, model);
+      const baseModel = options.hostModels?.[id];
+      out[id] = modelEntry({ md, group, model, protocols, ratio, baseModel });
     }
   }
 

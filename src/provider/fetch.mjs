@@ -49,6 +49,15 @@ export function ownURL(href, md) {
   }
   const mine = base ? new URL(base) : null;
   const sameSite = !!mine && url.origin === mine.origin && url.pathname.startsWith(`${mine.pathname.replace(/\/+$/, "")}/`);
+  // 宿主切换协议后可能仍使用模型默认协议的 base；按请求接口修正前缀。
+  if (base) {
+    const gemini = url.pathname.match(/\/models\/[^/]+:(?:streamGenerateContent|generateContent|countTokens)$/);
+    const conversation = url.pathname.match(/\/(chat\/completions|responses(?:\/compact)?|messages(?:\/count_tokens)?)$/);
+    if (gemini || conversation) {
+      const path = gemini ? `/v1beta${gemini[0]}` : `/v1/${conversation[1]}`;
+      return { href: `${base}${path}${url.search}`, sameSite };
+    }
+  }
   if (sameSite || !base) return { href, sameSite: true };
 
   // 只保留推理接口路径，去掉其他站点的代理前缀。

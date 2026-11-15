@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { buildModels } from "../src/provider/models.mjs";
 
 import {
   authStyleOf,
@@ -31,31 +32,33 @@ test("only conversation endpoints are chat models", () => {
   assert.equal(isChatEndpoint("jina_rerank"), false);
 });
 
-test("chooseProtocols prefers the model maker's API", () => {
-  assert.deepEqual(chooseProtocols(["openai"], "gpt-4o"), ["chat"]);
-  assert.deepEqual(chooseProtocols(["openai_response"], "gpt-5"), ["responses"]);
-  assert.deepEqual(chooseProtocols(["openai", "openai_response"], "gpt-5"), ["responses"]);
-  assert.deepEqual(chooseProtocols(["openai", "openai_response"], "gpt-4o"), ["chat"]);
-  assert.deepEqual(chooseProtocols(["openai", "anthropic"], "claude-sonnet-4.5"), ["anthropic"]);
-  assert.deepEqual(chooseProtocols(["openai", "anthropic"], "some-model"), ["chat"]);
-  assert.deepEqual(chooseProtocols(["gemini", "openai"], "gemini-2.5-pro"), ["chat"]);
-  assert.deepEqual(chooseProtocols(["gemini"], "gemini-2.5-pro"), ["gemini"]);
+test("model prefixes select the default protocol", () => {
+  for (const [model, preferred] of [
+    ["gpt-5", "responses"], ["gpt-5.1-codex", "responses"], ["GPT-6-astra", "responses"],
+    ["claude-sonnet-4.5", "anthropic"], ["CLAUDE-opus", "anthropic"],
+    ["gemini-2.5-pro", "gemini"], ["Gemini-3-pro", "gemini"],
+    ["gpt-4o", "chat"], ["gpt-7", "chat"], ["codex-mini", "chat"], ["o3", "chat"],
+    ["anthropic-model", "chat"], ["vendor/gpt-6", "chat"], ["deepseek-v4", "chat"],
+    ["", "chat"], [undefined, "chat"],
+  ]) {
+    const protocols = chooseProtocols(model);
+    assert.deepEqual(protocols, [preferred], String(model));
+  }
 });
 
-test("protocol switches turn the preferences off", () => {
-  assert.deepEqual(chooseProtocols(["openai", "openai_response"], "gpt-5", { preferResponses: false }), ["chat"]);
-  assert.deepEqual(chooseProtocols(["openai", "anthropic"], "claude-x", { preferAnthropic: false }), ["chat"]);
-});
-
-test("exposeAllProtocols lists every protocol, Gemini first for Gemini models", () => {
-  assert.deepEqual(chooseProtocols(["openai", "openai_response"], "gpt-5", { exposeAllProtocols: true }), ["responses", "chat"]);
-  assert.deepEqual(chooseProtocols(["gemini", "openai"], "gemini-2.5-pro", { exposeAllProtocols: true }), ["gemini", "chat"]);
-  assert.deepEqual(chooseProtocols(["anthropic", "openai"], "claude-x", { exposeAllProtocols: true }), ["anthropic", "chat"]);
-});
-
-test("no endpoint information means chat", () => {
-  assert.deepEqual(chooseProtocols([], "anything"), ["chat"]);
-  assert.deepEqual(chooseProtocols(undefined, "anything"), ["chat"]);
+test("incorrect Chat-only endpoint reports do not restrict prefix defaults", () => {
+  const names = ["gpt-5.1", "gpt-6-astra", "claude-opus", "gemini-3-pro", "codex-mini"];
+  const pricing = { models: new Map(names.map((model) => [model, { endpoints: ["openai"] }])) };
+  for (const info of [pricing, null]) {
+    const { models } = buildModels({ md: { siteLabel: "example", baseURL: "https://example.com/relay" }, groups: { vip: names }, pricing: info });
+    assert.equal(Object.keys(models).length, names.length);
+    for (const [i, npm] of ["@ai-sdk/openai", "@ai-sdk/openai", "@ai-sdk/anthropic", "@ai-sdk/google", "@ai-sdk/openai-compatible"].entries()) {
+      const entry = models[`example/vip/${names[i]}`];
+      assert.equal(entry.api.npm, npm);
+      assert.equal(entry.apiChoices, undefined, "only fields supported by the upstream host");
+      assert.equal(entry.api.url, `https://example.com/relay/${i === 3 ? "v1beta" : "v1"}`);
+    }
+  }
 });
 
 test("wireId round-trips groups and models with punctuation", () => {

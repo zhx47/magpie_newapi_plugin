@@ -183,8 +183,7 @@ test("models carry the site, the group and a per-model protocol", async () => {
     assert.equal(d4.api.url, `${site.base}/v1`);
     assert.equal(entry(models, "vip", "gpt-5").api.npm, "@ai-sdk/openai");
     assert.equal(entry(models, "vip", "claude-sonnet-4.5").api.npm, "@ai-sdk/anthropic");
-    // Gemini 模型同时支持 Chat，默认选择 Chat。
-    assert.equal(entry(models, "vip", "gemini-2.5-pro").api.npm, "@ai-sdk/openai-compatible");
+    assert.equal(entry(models, "vip", "gemini-2.5-pro").api.npm, "@ai-sdk/google");
 
     assert.equal(has(models, "default", "text-embedding-3-small"), false);
 
@@ -194,7 +193,7 @@ test("models carry the site, the group and a per-model protocol", async () => {
   }
 });
 
-test("exposeAllProtocols lists every protocol a model supports", async () => {
+test("each model keeps a single entry with its prefix default", async () => {
   const site = await startNewAPI();
   try {
     const md = runtimeOf(await signIn({ baseURL: site.base, accessToken: ACCESS_TOKEN }, { directory: tmpdir() }));
@@ -203,16 +202,13 @@ test("exposeAllProtocols lists every protocol a model supports", async () => {
       md,
       groups: discovered.groups,
       pricing: discovered.pricing,
-      options: { exposeAllProtocols: true },
     });
-    // 首选协议保留原 ID，其他协议增加后缀。
     const plain = entry(models, "vip", "gpt-5");
-    const chat = entry(models, "vip", "gpt-5", "@chat");
     assert.equal(plain.api.npm, "@ai-sdk/openai");
-    assert.equal(chat.api.npm, "@ai-sdk/openai-compatible");
-    assert.equal(plain.api.id, chat.api.id);
-    assert.ok(has(models, "vip", "claude-sonnet-4.5", "@chat"));
-    assert.ok(has(models, "vip", "gemini-2.5-pro", "@chat"));
+    assert.equal(plain.apiChoices, undefined);
+    assert.equal(has(models, "vip", "gpt-5", "@chat"), false);
+    assert.equal(has(models, "vip", "claude-sonnet-4.5", "@chat"), false);
+    assert.equal(has(models, "vip", "gemini-2.5-pro", "@chat"), false);
   } finally {
     await site.close();
   }
@@ -227,7 +223,7 @@ test("a closed pricing square still lists models from /v1/models", async () => {
     const { models } = buildModels({ md, groups: discovered.groups, pricing: discovered.pricing, options: {} });
     assert.ok(has(models, "default", "gpt-4o"));
     assert.ok(has(models, "vip", "claude-sonnet-4.5"));
-    assert.equal(entry(models, "vip", "claude-sonnet-4.5").api.npm, "@ai-sdk/openai-compatible");
+    assert.equal(entry(models, "vip", "claude-sonnet-4.5").api.npm, "@ai-sdk/anthropic");
   } finally {
     await site.close();
   }

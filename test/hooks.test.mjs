@@ -100,7 +100,7 @@ test("auth declares one keyless API method that asks its own questions", async (
     const q3 = await asked({ baseURL: site.base, accessToken: ACCESS_TOKEN });
     assert.equal(q3.key, "userId");
 
-    assert.ok(auth.options.length >= 4);
+    assert.deepEqual(auth.options.map((o) => o.key), ["auto-create-keys"]);
     for (const o of auth.options) {
       assert.equal(typeof o.default, "boolean");
       assert.ok(o.label);
@@ -169,13 +169,14 @@ test("provider.models answers per account, with protocols and group namespaces",
   }
 });
 
-test("provider.models prefers Responses and Messages when the option says so", async () => {
-  const { site, instance, auth } = await setup({ magpie: { "prefer-responses": true, "prefer-anthropic": true } });
+test("provider.models uses prefix defaults even when removed options were saved as false", async () => {
+  const { site, instance, auth } = await setup({ magpie: { "prefer-responses": false, "prefer-anthropic": false, "expose-all-protocols": false } });
   try {
     const models = await instance.provider.models({ models: {} }, { auth });
     const find = (suffix) => Object.entries(models).find(([id]) => id.endsWith(suffix))?.[1];
     assert.equal(find("/vip/gpt-5").api.npm, "@ai-sdk/openai");
     assert.equal(find("/vip/claude-sonnet-4.5").api.npm, "@ai-sdk/anthropic");
+    assert.equal(find("/vip/gemini-2.5-pro").api.npm, "@ai-sdk/google");
   } finally {
     await site.close();
   }
@@ -197,13 +198,17 @@ test("a listing that can't be read is not an error: an empty list marked fellBac
   }
 });
 
-test("provider.models honors exposeAllProtocols from the plugin options", async () => {
-  const { site, instance, auth } = await setup({ magpie: { "expose-all-protocols": true } });
+test("provider.models keeps one entry and uses the upstream host's existing model fields", async () => {
+  const { site, instance, auth } = await setup();
   try {
     const models = await instance.provider.models({ models: {} }, { auth });
     const ids = Object.keys(models);
     assert.ok(ids.some((id) => id.endsWith("/vip/gpt-5")), diagnostics(site, auth, ids));
-    assert.ok(ids.some((id) => id.endsWith("/vip/gpt-5@chat")), diagnostics(site, auth, ids));
+    assert.equal(ids.some((id) => /@(chat|responses|anthropic|gemini)$/.test(id)), false);
+    for (const model of Object.values(models)) {
+      assert.equal(model.apiChoices, undefined);
+      assert.equal(model.also, undefined, "Auto keeps the default instead of following the client's protocol");
+    }
   } finally {
     await site.close();
   }
@@ -396,14 +401,14 @@ test("a model's id is the site, the group and the model", async () => {
   }
 });
 
-test("model names read model · site · group · ratio · protocol", async () => {
+test("model names keep their identity when the chosen protocol changes", async () => {
   const { site, instance, auth } = await setup();
   try {
     const models = await instance.provider.models({ models: {} }, { auth });
     const siteLabel = auth.metadata.siteLabel;
 
     const responses = Object.values(models).find((m) => m.id.endsWith("/vip/gpt-5"));
-    assert.equal(responses.name, `gpt-5 · ${siteLabel} · vip · ×0.8 · Responses`);
+    assert.equal(responses.name, `gpt-5 · ${siteLabel} · vip · ×0.8`);
     const chat = Object.values(models).find((m) => m.id.endsWith("/vip/gpt-4o"));
     assert.equal(chat.name, `gpt-4o · ${siteLabel} · vip · ×0.8`);
   } finally {

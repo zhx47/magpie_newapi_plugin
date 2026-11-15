@@ -81,6 +81,30 @@ test("a base with a path prefix is respected", () => {
   assert.equal(ownURL("https://proxy.example.com/newapi/v1/messages", md).sameSite, true);
 });
 
+test("switching between Gemini and the other protocols fixes the base and signs the actual interface", async () => {
+  const base = "https://example.com/relay";
+  const model = "gpt-6-astra";
+  const id = wireId("vip", model);
+  const requests = [];
+  const fetch = makeFetch(async () => ({ metadata: { baseURL: base, groups: { vip: { key: "sk-group" } } } }), {
+    fetchImpl: async (href, init) => { requests.push({ href, init }); return new Response("ok"); },
+  });
+  for (const [input, expected, header, value] of [
+    [`${base}/v1/models/${id}:streamGenerateContent?alt=sse`, `${base}/v1beta/models/${model}:streamGenerateContent?alt=sse`, "x-goog-api-key", "sk-group"],
+    [`${base}/v1beta/chat/completions`, `${base}/v1/chat/completions`, "authorization", "Bearer sk-group"],
+    [`${base}/v1beta/responses`, `${base}/v1/responses`, "authorization", "Bearer sk-group"],
+    [`${base}/v1beta/messages`, `${base}/v1/messages`, "x-api-key", "sk-group"],
+  ]) {
+    const response = await fetch(input, { method: "POST", body: JSON.stringify({ model: id, content: "unchanged" }) });
+    assert.equal(response.status, 200);
+    const sent = requests.at(-1);
+    assert.equal(sent.href, expected);
+    assert.equal(sent.init.headers.get(header), value);
+    assert.equal(JSON.parse(sent.init.body).content, "unchanged");
+    if (header !== "x-goog-api-key") assert.equal(JSON.parse(sent.init.body).model, model);
+  }
+});
+
 test("已拒绝、已移除或没有 key 的分组不发送推理请求", async () => {
   for (const entry of [{ key: "sk-a", problem: "refused" }, { key: "sk-a", problem: "gone" }, { tried: true }, {}]) {
     let calls = 0;
